@@ -18,6 +18,7 @@ import (
 
 	dtrobot "github.com/alibabacloud-go/dingtalk/robot_1_0"
 	"github.com/alibabacloud-go/tea/tea"
+	hruntime "github.com/hexagon-codes/hexagon/runtime"
 	"github.com/hexagon-codes/hexclaw/adapter"
 	"github.com/hexagon-codes/hexclaw/config"
 )
@@ -478,6 +479,34 @@ func TestHandleMessageErrorSendsFeedbackThenErrorReplyAndRecalls(t *testing.T) {
 	recalls := fakeAPI.RecallCalls()
 	if len(recalls) != 1 || len(recalls[0]) != 1 || recalls[0][0] != "pqk-0" {
 		t.Errorf("错误路径也应撤回思考占位 pqk-0，实际 recall = %+v", recalls)
+	}
+}
+
+func TestChatReceiptAndBudgetDelivery(t *testing.T) {
+	for _, tc := range []struct {
+		text  string
+		reply *adapter.Reply
+		err   error
+		sends int
+	}{
+		{"OK，已收到。重要进展和完成汇总会通过这里通知。", &adapter.Reply{Content: "收到。", ReceiptOnly: true}, nil, 0},
+		{"请调研这个问题", nil, fmt.Errorf("run: %w", hruntime.ErrBudgetExceeded), 2},
+	} {
+		a := newTestAdapter()
+		fake := newFakeDingtalkOpenAPI("test-token")
+		a.openAPI = fake
+		handled := 0
+		a.handler = func(context.Context, *adapter.Message) (*adapter.Reply, error) { handled++; return tc.reply, tc.err }
+		event := dtEvent{SenderStaffId: "fixture-user", ConversationType: "1"}
+		event.Text.Content = tc.text
+		a.handleMessage(event)
+		calls := fake.SendCalls()
+		if handled != 1 || len(calls) != tc.sends {
+			t.Fatalf("handled=%d sends=%d; expected %d", handled, len(calls), tc.sends)
+		}
+		if tc.err != nil && calls[1].Text != adapter.TaskBudgetNotice {
+			t.Fatal("lost terminal cause")
+		}
 	}
 }
 

@@ -187,6 +187,8 @@ type MemoryHit struct {
 // 引擎处理完消息后返回的完整回复。
 // 适用于非流式场景。
 type Reply struct {
+	// ReceiptOnly 仅由宿主在保存对话回执后设置，入站元数据无法声明。
+	ReceiptOnly    bool   `json:"-"`
 	Content        string // 回复文本内容
 	MessageContent *messagecontent.MessageContent
 	RenderManifest *messagecontent.RenderManifest

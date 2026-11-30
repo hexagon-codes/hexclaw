@@ -165,6 +165,8 @@ func (m *Manager) SaveAssistantMessageRecord(ctx context.Context, sessionID, con
 
 // AssistantMeta 助手消息的完整元数据。
 type AssistantMeta struct {
+	// LocalTurn 在持久会话中区分宿主生成的回执和状态答复。
+	LocalTurn string
 	// RequireActiveSession 仅为原运行收口请求原子会话检查，默认false保持普通保存合同。
 	// 底层必须实现 ActiveSessionMessageWriter；不支持时明确报告失败，不作非原子降级。
 	RequireActiveSession bool
@@ -239,6 +241,9 @@ func (m *Manager) SaveAssistantMessageFull(ctx context.Context, sessionID, conte
 // 所有元数据（reasoning、duration、provider、model、agent）一次性写入 meta 字段。
 func (m *Manager) SaveAssistantReply(ctx context.Context, sessionID, content string, am AssistantMeta) (*storage.MessageRecord, error) {
 	metaMap := map[string]any{}
+	if am.LocalTurn != "" {
+		metaMap["local_turn"] = am.LocalTurn
+	}
 	stage := ChatRegenerationFromContext(ctx)
 	if stage.matches(sessionID, am.RequestID) {
 		metaMap["regenerate_from_message_id"] = stage.snapshot.Source.ID

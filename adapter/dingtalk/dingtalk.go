@@ -2410,7 +2410,7 @@ func (a *DingtalkAdapter) handleMessageContext(baseCtx context.Context, event dt
 	msg.ChatID = chatID
 
 	// 普通文本在完成输入校验后发送原有思考占位；图片占位已在下载前发出。
-	if !thinkingSent {
+	if receipt, _ := adapter.ChatReceipt(content); !thinkingSent && (!receipt || len(attachments) > 0) {
 		thinkingSent = true
 		thinkingKey = a.sendThinkingFeedbackForEvent(ctx, event)
 	}
@@ -2429,7 +2429,7 @@ func (a *DingtalkAdapter) handleMessageContext(baseCtx context.Context, event dt
 		_ = a.sendReplyToEvent(nc, event, &adapter.Reply{Content: notice})
 		return
 	}
-	if reply == nil {
+	if reply == nil || (reply.ReceiptOnly && len(reply.Attachments) == 0 && reply.Interactive == nil) {
 		return // 占位由 defer 撤回
 	}
 

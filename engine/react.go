@@ -1245,6 +1245,9 @@ func (e *ReActEngine) Process(ctx context.Context, msg *adapter.Message) (reply 
 	if recovered, found, recoverErr := e.recoverMediaRequest(ctx, msg); found || recoverErr != nil {
 		return recovered, recoverErr
 	}
+	if reply, err := e.handleLocalChatTurn(ctx, msg); reply != nil || err != nil {
+		return reply, err
+	}
 
 	e.prepareAgentDefaultSkillContext(msg)
 	// 2. 尝试快速路径: Skill 关键词匹配
@@ -2526,6 +2529,11 @@ func (e *ReActEngine) processStream(
 			return nil, recoverErr
 		}
 		return singleChunkWithTools(recovered.Content, recovered.Metadata, recovered.ToolCalls), nil
+	}
+	if reply, err := e.handleLocalChatTurn(ctx, msg); err != nil {
+		return nil, err
+	} else if reply != nil {
+		return singleChunkWithTools(reply.Content, reply.Metadata, nil), nil
 	}
 
 	e.prepareAgentDefaultSkillContext(msg)
@@ -5432,6 +5440,7 @@ func canonicalAssistantMessageID(msg *adapter.Message) string {
 const durableAssistantReplayMetaKey = "_durable_assistant_replay"
 
 type durableAssistantMetadata struct {
+	LocalTurn           string                          `json:"local_turn"`
 	Provider            string                          `json:"provider"`
 	Model               string                          `json:"model"`
 	AgentName           string                          `json:"agent_name"`
@@ -5579,6 +5588,7 @@ func (e *ReActEngine) restoreDurableAssistantRecord(ctx context.Context, msg *ad
 		disclosure.Visibility = adapter.ReasoningNotExposed
 	}
 	reply := &adapter.Reply{
+		ReceiptOnly:         persisted.LocalTurn == "receipt",
 		Content:             match.Content,
 		Metadata:            metadata,
 		ToolCalls:           append([]adapter.ToolCall(nil), persisted.ToolCalls...),
