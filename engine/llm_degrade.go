@@ -70,6 +70,8 @@ func friendlyLLMError(err error) error {
 	}
 	msg := strings.ToLower(err.Error())
 	switch {
+	case errors.Is(err, errResearchSummary):
+		return errResearchSummary
 	case errors.Is(err, hruntime.ErrBudgetExceeded):
 		return &friendlyLLMContextError{message: adapter.TaskBudgetNotice, cause: hruntime.ErrBudgetExceeded}
 	case errors.Is(err, egress.ErrDenied):

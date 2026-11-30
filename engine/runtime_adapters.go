@@ -605,9 +605,7 @@ func runtimeCallSideEffect(call llm.ToolCall) hruntime.ToolSideEffect {
 }
 
 type runtimeBudgetMiddleware struct {
-	budget       *BudgetController
-	providerName string
-	modelName    string
+	budget *BudgetController
 }
 
 func (m runtimeBudgetMiddleware) BeforeLLM(ctx context.Context, state *hruntime.State) error {
@@ -621,31 +619,33 @@ func (m runtimeBudgetMiddleware) BeforeLLM(ctx context.Context, state *hruntime.
 	return nil
 }
 
-func (m runtimeBudgetMiddleware) AfterLLM(_ context.Context, state *hruntime.State, resp *llm.CompletionResponse) error {
-	if m.budget == nil || resp == nil || resp.Usage.TotalTokens <= 0 {
-		return nil
+func (m runtimeBudgetMiddleware) BeforeModelAttempt(ctx context.Context, state *hruntime.State, _ hruntime.ModelAttempt) error {
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	providerName := m.providerName
-	modelName := m.modelName
-	if state != nil {
-		if v, ok := state.Attributes["provider"].(string); ok && v != "" {
-			providerName = v
-		}
-		if v, ok := state.Attributes["model"].(string); ok && v != "" {
-			modelName = v
-		}
+	if total := max(state.Usage.TotalTokens, state.Usage.PromptTokens+state.Usage.CompletionTokens); int64(total) >= m.budget.maxTokens {
+		return fmt.Errorf("%w: token budget exhausted: %d/%d", hruntime.ErrBudgetExceeded, total, m.budget.maxTokens)
 	}
-	m.budget.RecordTokens(resp.Usage.TotalTokens)
-	if cost := EstimateCost(providerName, modelName, resp.Usage.PromptTokens, resp.Usage.CompletionTokens); cost > 0 {
-		m.budget.RecordCost(cost)
+	return m.budget.Check()
+}
+
+// Runner 逐条提供物理回执；不支持物理回执的供应商提供一次方法级回执，两者互斥。
+func (m runtimeBudgetMiddleware) AfterModelAttempt(_ context.Context, _ *hruntime.State, a hruntime.ModelAttempt) error {
+	if a.ProviderCalled {
+		input, output := max(0, a.Usage.PromptTokens), max(0, a.Usage.CompletionTokens)
+		m.budget.RecordTokens(max(a.Usage.TotalTokens, input+output))
+		m.budget.RecordCost(max(0, EstimateCost(a.Provider, a.Model, input, output)))
 	}
 	return nil
 }
 
-func (runtimeBudgetMiddleware) BeforeTool(context.Context, *hruntime.State, llm.ToolCall) error {
+func (runtimeBudgetMiddleware) AfterLLM(context.Context, *hruntime.State, *llm.CompletionResponse) error {
 	return nil
 }
 
+func (m runtimeBudgetMiddleware) BeforeTool(_ context.Context, _ *hruntime.State, _ llm.ToolCall) error {
+	return m.budget.Check()
+}
 func (runtimeBudgetMiddleware) AfterTool(context.Context, *hruntime.State, llm.ToolCall, hruntime.ToolResult) error {
 	return nil
 }

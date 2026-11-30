@@ -1618,19 +1618,10 @@ func (e *ReActEngine) completeWithTools(
 			}, p)
 		},
 	}
-	middleware := []hruntime.Middleware{
-		runtimeCompaction(provider, sessionID, func() hexagon.Provider {
-			p, _, _ := selector.Current()
-			return p
-		}),
-	}
-	if useBudget {
-		middleware = append(middleware, runtimeBudgetMiddleware{
-			budget:       budget,
-			providerName: providerName,
-			modelName:    modelName,
-		})
-	}
+	middleware, research := chatRuntimeMiddleware(ctx, msg, budget, runtimeCompaction(provider, sessionID, func() hexagon.Provider {
+		p, _, _ := selector.Current()
+		return p
+	}))
 	runner := hruntime.NewRunner(hruntime.Config{
 		ProviderSelector: selector,
 		ToolExecutor:     newRuntimeToolExecutor(e.toolExecutor, e.mediaFlow),
@@ -1664,7 +1655,7 @@ func (e *ReActEngine) completeWithTools(
 	// BUG-20260711-A：模型/provider 明确“不支持工具调用”（openrouter 免费 Nemotron 等）
 	// → 去掉 tools 重试一次，让对话正常出内容（降级而非把 404 硬失败甩给用户）。错误发生
 	// 在首个 provider 调用、尚未产出任何结果，去工具重试安全。
-	if err != nil && ctx.Err() == nil && len(req.Tools) > 0 && isToolUnsupportedError(err) {
+	if err != nil && ctx.Err() == nil && research.exploring() && len(req.Tools) > 0 && isToolUnsupportedError(err) {
 		trace.L(ctx).Warn("模型不支持工具调用，去工具重试", appendModelErrorLogFields([]any{"provider", providerName, "model", modelName, "session", sessionID}, err)...)
 		result, err = runRuntimeAttempt(ctx, runner, hruntime.Request{
 			ID:           messageRequestID(msg),
@@ -1682,7 +1673,7 @@ func (e *ReActEngine) completeWithTools(
 	// provider 一轮——用同一 runner+selector 重跑（failoverAdvance 已熔断失败者并把 current 推进
 	// 到下一个未尝试的健康 provider，Select 会返回它）。exclude 集合累积防死循环，全失败落
 	// friendlyLLMError。显式 pin 由 failoverAdvance 内部拒绝（尊重用户选择，不静默改派）。
-	for err != nil && ctx.Err() == nil && isProviderUnavailableError(err) && selector.failoverAdvance(err) {
+	for err != nil && ctx.Err() == nil && research.exploring() && isProviderUnavailableError(err) && selector.failoverAdvance(err) {
 		_, fbName, fbModel := selector.Current()
 		trace.L(ctx).Warn("Provider 回退重试", appendModelErrorLogFields([]any{"to", fbName, "model", fbModel, "session", sessionID}, err)...)
 		// BUG-20260712：按目标 provider locality 重建 cloud-safe 请求（回退到云端时 buildTurnContext
@@ -1704,7 +1695,7 @@ func (e *ReActEngine) completeWithTools(
 			Limits:       hruntime.Limits{MaxTurns: maxTurns},
 		}, err, nil)
 		// 新 provider 若又不支持工具调用，同样去工具重试一次（与首个 provider 对称）。
-		if err != nil && ctx.Err() == nil && len(req.Tools) > 0 && isToolUnsupportedError(err) {
+		if err != nil && ctx.Err() == nil && research.exploring() && len(req.Tools) > 0 && isToolUnsupportedError(err) {
 			result, err = runRuntimeAttempt(ctx, runner, hruntime.Request{
 				ID:           messageRequestID(msg),
 				Messages:     req.Messages,
@@ -3064,19 +3055,12 @@ func (e *ReActEngine) processStreamRuntime(
 			},
 		}
 		maxTurns := defaultAgentMaxTurns
-		middleware := []hruntime.Middleware{
-			runtimeCompaction(selection.provider, sessionID, func() hexagon.Provider {
-				p, _, _ := selector.Current()
-				return p
-			}),
-		}
+		middleware, research := chatRuntimeMiddleware(ctx, msg, budget, runtimeCompaction(selection.provider, sessionID, func() hexagon.Provider {
+			p, _, _ := selector.Current()
+			return p
+		}))
 		if budget != nil {
 			maxTurns = hardMaxTurns
-			middleware = append(middleware, runtimeBudgetMiddleware{
-				budget:       budget,
-				providerName: selection.providerName,
-				modelName:    selection.modelName,
-			})
 		}
 		runtimeExecutor := newRuntimeToolExecutor(e.toolExecutor, e.mediaFlow)
 		runtimeExecutor.onActivity = sink.emitToolActivity
@@ -3122,7 +3106,7 @@ func (e *ReActEngine) processStreamRuntime(
 		// BUG-20260711-A：模型/provider 明确“不支持工具调用”→ 去掉 tools 用同 sink 重试一次
 		// （降级而非把 404 硬失败甩给用户）。错误发生在 header/首个 provider 调用、还没 emit
 		// 任何内容，此处不 notify error、不往 ch 塞 error，重试安全。
-		if err != nil && ctx.Err() == nil && len(req.Tools) > 0 && isToolUnsupportedError(err) {
+		if err != nil && ctx.Err() == nil && research.exploring() && len(req.Tools) > 0 && isToolUnsupportedError(err) {
 			trace.L(ctx).Warn("模型不支持工具调用，去工具重试（流式）", appendModelErrorLogFields([]any{"provider", selection.providerName, "model", selection.modelName, "session", sessionID}, err)...)
 			result, err = runRuntimeAttempt(streamCtx, runner, hruntime.Request{
 				ID:           messageRequestID(msg),
@@ -3140,7 +3124,7 @@ func (e *ReActEngine) processStreamRuntime(
 		// 不可用且非显式 pin 时，遍历剩余健康 provider 一轮，用同一 runner+selector+sink 重跑。
 		// 错误发生在 Stream 建连/首个 provider 调用、还没 emit 内容时，重试前不 notify/不塞
 		// error，回退安全；failoverAdvance 已熔断失败者并推进 current，Select 返回它。
-		for err != nil && ctx.Err() == nil && isProviderUnavailableError(err) && selector.failoverAdvance(err) {
+		for err != nil && ctx.Err() == nil && research.exploring() && isProviderUnavailableError(err) && selector.failoverAdvance(err) {
 			_, fbName, fbModel := selector.Current()
 			trace.L(ctx).Warn("Provider 回退重试（流式）", appendModelErrorLogFields([]any{"to", fbName, "model", fbModel, "session", sessionID}, err)...)
 			// BUG-20260712：按目标 provider locality 重建 cloud-safe 请求（回退到云端时不注入跨会话
@@ -3165,7 +3149,7 @@ func (e *ReActEngine) processStreamRuntime(
 				Limits:       hruntime.Limits{MaxTurns: maxTurns},
 				StreamMode:   streamMode,
 			}, err, sink)
-			if err != nil && ctx.Err() == nil && len(req.Tools) > 0 && isToolUnsupportedError(err) {
+			if err != nil && ctx.Err() == nil && research.exploring() && len(req.Tools) > 0 && isToolUnsupportedError(err) {
 				result, err = runRuntimeAttempt(streamCtx, runner, hruntime.Request{
 					ID:           messageRequestID(msg),
 					Messages:     req.Messages,
