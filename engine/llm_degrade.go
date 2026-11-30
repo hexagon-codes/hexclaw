@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	"github.com/hexagon-codes/ai-core/llm"
+	hruntime "github.com/hexagon-codes/hexagon/runtime"
+	"github.com/hexagon-codes/hexclaw/adapter"
 	"github.com/hexagon-codes/hexclaw/egress"
 )
 
@@ -50,7 +52,7 @@ func containsAnyFold(err error, needles []string) bool {
 // isToolUnsupportedError 判定错误是否为“模型/provider 明确不支持工具调用”。
 // 命中则上层可去掉 tools 重试一次，让对话正常出内容（降级而非硬失败）。
 func isToolUnsupportedError(err error) bool {
-	return containsAnyFold(err, toolUnsupportedNeedles)
+	return !errors.Is(err, hruntime.ErrBudgetExceeded) && !llm.IsUnsafeToReplay(err) && containsAnyFold(err, toolUnsupportedNeedles)
 }
 
 // isLocalRuntimeUnavailable 判定本地运行时是否根本起不来（llama-server 缺失等）。
@@ -68,6 +70,8 @@ func friendlyLLMError(err error) error {
 	}
 	msg := strings.ToLower(err.Error())
 	switch {
+	case errors.Is(err, hruntime.ErrBudgetExceeded):
+		return &friendlyLLMContextError{message: adapter.TaskBudgetNotice, cause: hruntime.ErrBudgetExceeded}
 	case errors.Is(err, egress.ErrDenied):
 		return newFriendlyLLMError("The request was blocked by its data egress policy before reaching the model.", err)
 	case isLocalRuntimeUnavailable(err):

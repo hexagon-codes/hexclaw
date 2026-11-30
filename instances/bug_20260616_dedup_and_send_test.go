@@ -10,15 +10,42 @@ package instances
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 
+	hruntime "github.com/hexagon-codes/hexagon/runtime"
 	"github.com/hexagon-codes/hexclaw/adapter"
 )
 
 type recordingAdapter struct {
 	stubAdapter
 	called bool
+}
+
+func TestTerminalBudgetRetainsInboundIdentityAndHealthyInstance(t *testing.T) {
+	m, cleanup := newTestManager(t)
+	defer cleanup()
+	inst := &Instance{Name: "research", Provider: "dingtalk", Enabled: true, Status: StatusRunning}
+	if err := m.Upsert(t.Context(), inst); err != nil {
+		t.Fatal(err)
+	}
+	attempts := 0
+	handle := m.wrapHandler(inst, func(context.Context, *adapter.Message) (*adapter.Reply, error) {
+		attempts++
+		return nil, hruntime.ErrBudgetExceeded
+	})
+	msg := &adapter.Message{ID: "budget-event"}
+	if _, err := handle(t.Context(), msg); !errors.Is(err, hruntime.ErrBudgetExceeded) {
+		t.Fatal(err)
+	}
+	if _, err := handle(t.Context(), msg); err != nil || attempts != 1 {
+		t.Fatalf("attempts=%d err=%v", attempts, err)
+	}
+	current, err := m.Get(t.Context(), inst.Name)
+	if err != nil || current.Status != StatusRunning || current.LastError != "" {
+		t.Fatalf("instance=%+v err=%v", current, err)
+	}
 }
 
 func (a *recordingAdapter) Send(context.Context, string, *adapter.Reply) error {

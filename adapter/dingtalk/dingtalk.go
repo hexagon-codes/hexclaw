@@ -47,6 +47,7 @@ import (
 	"github.com/hexagon-codes/toolkit/util/logger"
 	"github.com/hexagon-codes/toolkit/util/retry"
 
+	hruntime "github.com/hexagon-codes/hexagon/runtime"
 	"github.com/hexagon-codes/hexclaw/adapter"
 	"github.com/hexagon-codes/hexclaw/config"
 	"github.com/hexagon-codes/hexclaw/messagecontent"
@@ -2421,7 +2422,11 @@ func (a *DingtalkAdapter) handleMessageContext(baseCtx context.Context, event dt
 		logger.Error("钉钉: 处理消息失败", "error", err)
 		nc, notifyCancel := terminalNotifyCtx()
 		defer notifyCancel()
-		_ = a.sendReplyToEvent(nc, event, &adapter.Reply{Content: "处理消息时出现错误，请稍后重试。"})
+		notice := "处理消息时出现错误，请稍后重试。"
+		if errors.Is(err, hruntime.ErrBudgetExceeded) {
+			notice = adapter.TaskBudgetNotice
+		}
+		_ = a.sendReplyToEvent(nc, event, &adapter.Reply{Content: notice})
 		return
 	}
 	if reply == nil {

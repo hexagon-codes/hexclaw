@@ -8,6 +8,8 @@ import (
 	"sort"
 	"strings"
 	"sync"
+
+	hruntime "github.com/hexagon-codes/hexagon/runtime"
 )
 
 type ReasoningVisibility string
@@ -63,6 +65,11 @@ const (
 type RuntimeTerminalStatus string
 
 const (
+	TerminalReasonBudget = "budget_exceeded"
+	TaskBudgetNotice     = "本次任务已达到执行预算，已停止处理。"
+)
+
+const (
 	RuntimeTerminalCompleted RuntimeTerminalStatus = "completed"
 	RuntimeTerminalFailed    RuntimeTerminalStatus = "failed"
 	RuntimeTerminalCancelled RuntimeTerminalStatus = "cancelled"
@@ -75,6 +82,7 @@ type RuntimeEvent struct {
 	ToolCallID     string                `json:"tool_call_id,omitempty"`
 	ToolName       string                `json:"tool_name,omitempty"`
 	TerminalStatus RuntimeTerminalStatus `json:"terminal_status,omitempty"`
+	TerminalReason string                `json:"terminal_reason,omitempty"`
 }
 
 type SequencedRuntimeEvent struct {
@@ -234,6 +242,9 @@ func (w *RuntimeWire) Decorate(chunk *ReplyChunk) *ReplyChunk {
 			EventID:        "terminal:" + string(status),
 			Kind:           RuntimeEventTerminal,
 			TerminalStatus: status,
+		}
+		if status == RuntimeTerminalFailed && errors.Is(copy.Error, hruntime.ErrBudgetExceeded) {
+			copy.RuntimeEvent.TerminalReason = TerminalReasonBudget
 		}
 	}
 	if copy.RuntimeEvent != nil {

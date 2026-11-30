@@ -7,12 +7,14 @@ import (
 	"net/http"
 
 	"github.com/hexagon-codes/ai-core/llm"
+	hruntime "github.com/hexagon-codes/hexagon/runtime"
 )
 
 // LLMErrorCode 是聊天链路向调用方公开的稳定错误代码。
 type LLMErrorCode string
 
 const (
+	LLMErrorCodeTaskBudgetExceeded      LLMErrorCode = "TASK_BUDGET_EXCEEDED"
 	LLMErrorCodeModelCapabilityMismatch LLMErrorCode = "MODEL_CAPABILITY_MISMATCH"
 	LLMErrorCodeUpstreamRateLimited     LLMErrorCode = "UPSTREAM_RATE_LIMITED"
 	LLMErrorCodeUpstreamPoolExhausted   LLMErrorCode = "UPSTREAM_POOL_EXHAUSTED"
@@ -30,6 +32,9 @@ type LLMErrorClassification struct {
 func ClassifyLLMError(err error) (LLMErrorClassification, bool) {
 	if err == nil {
 		return LLMErrorClassification{}, false
+	}
+	if errors.Is(err, hruntime.ErrBudgetExceeded) {
+		return LLMErrorClassification{Code: LLMErrorCodeTaskBudgetExceeded, HTTPStatus: http.StatusUnprocessableEntity}, true
 	}
 	if errors.Is(err, ErrModelCapabilityMismatch) || errors.Is(err, ErrNoCapableModel) {
 		return LLMErrorClassification{

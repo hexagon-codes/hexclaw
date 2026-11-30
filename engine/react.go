@@ -5552,6 +5552,9 @@ func (e *ReActEngine) restoreDurableAssistantRecord(ctx context.Context, msg *ad
 		}
 	}
 	if terminal != nil && terminal.TerminalStatus != adapter.RuntimeTerminalCompleted {
+		if terminal.TerminalStatus == adapter.RuntimeTerminalFailed && terminal.TerminalReason == adapter.TerminalReasonBudget {
+			return nil, friendlyLLMError(hruntime.ErrBudgetExceeded)
+		}
 		return nil, fmt.Errorf("durable assistant reply terminal is not completed")
 	}
 	if terminal == nil && (requireRuntimeTerminal || imPhoto && (len(persisted.RuntimeEvents) > 0 || persisted.LastSequence > 0)) {

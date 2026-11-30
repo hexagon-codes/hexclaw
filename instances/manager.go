@@ -14,6 +14,7 @@ import (
 
 	"github.com/hexagon-codes/toolkit/util/idgen"
 
+	hruntime "github.com/hexagon-codes/hexagon/runtime"
 	"github.com/hexagon-codes/hexclaw/adapter"
 	"github.com/hexagon-codes/hexclaw/adapter/dingtalk"
 	"github.com/hexagon-codes/hexclaw/adapter/discord"
@@ -1152,6 +1153,11 @@ func (m *Manager) wrapHandler(inst *Instance, next adapter.MessageHandler) adapt
 		_ = m.touchEvent(ctx, inst.Name)
 		reply, err := next(ctx, msg)
 		if err != nil {
+			if errors.Is(err, hruntime.ErrBudgetExceeded) {
+				// 本轮已经停止。保留入站身份，连接仍按实际接单成功记录。
+				_ = m.setStatus(ctx, inst.Name, StatusRunning, "")
+				return reply, err
+			}
 			// The dedup marker is provisional: a transient failure must release it
 			// so the platform's redelivery of the same event_id can be retried
 			// instead of being silently dropped.

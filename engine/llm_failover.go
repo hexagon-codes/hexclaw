@@ -16,50 +16,62 @@ package engine
 // 贸然改派会掩盖真实原因、误判用户意图。先保守留在 friendlyLLMError 兜底，留此注释待议。
 
 import (
+	"errors"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
+
+	"github.com/hexagon-codes/ai-core/llm"
+	hruntime "github.com/hexagon-codes/hexagon/runtime"
+	"github.com/hexagon-codes/hexclaw/egress"
 )
 
 // providerFailoverTTL 是回退时把失败 provider 标记为短期熔断的时长。够跨过一次限流窗口，
 // 又不至于长期把用户默认 provider 打黑（额度/限流多为分钟级恢复）。
 const providerFailoverTTL = 60 * time.Second
 
-// providerUnavailableNeedles 覆盖“provider 级硬失败”的小写子串特征：额度/限流、5xx、
-// 服务不可用、超时、连接失败。命中即认为“换个健康 provider 可能就好”。
-var providerUnavailableNeedles = []string{
-	"429",
-	"rate limit",
-	"too many requests",
-	"quota",
-	"free-models-per-day",
-	"insufficient",
-	"500",
-	"502",
-	"503",
-	"internal server error",
-	"service unavailable",
-	"connection refused",
-	"unavailable",
-	"context deadline",
-	"timeout",
-	"i/o timeout",
-	// BUG-20260712：本地 CPU 巨型 prompt 触发 ResponseHeaderTimeout 时，HTTP 客户端以
-	// context 取消中止读 header，错误呈 "context canceled"。这属 provider 侧超时取消（非
-	// 用户主动取消），应能触发回退到云端 provider——否则本地慢/超时即整条链断在本地。
-	"context canceled",
-	"canceled",
-}
+// 部分旧传输只提供 HTTP 状态行。数字必须出现在明确的状态位置。
+var providerStatusText = regexp.MustCompile(`(?i)(?:^\s*|\bhttp(?:/\d(?:\.\d)?)?\s+(?:status\s+)?|\bstatus(?:\s+code)?\s*[:=]?\s+)([45][0-9]{2})(?:\s|:|$)`)
 
 // isProviderUnavailableError 判定错误是否为“当前 provider 级不可用、换一个健康 provider 可能就好”。
 // 显式排除“模型不支持工具调用”——那条走去工具降级，不是换 provider。
 func isProviderUnavailableError(err error) bool {
-	if err == nil {
+	if err == nil || llm.IsUnsafeToReplay(err) || errors.Is(err, hruntime.ErrBudgetExceeded) || errors.Is(err, egress.ErrDenied) {
 		return false
 	}
 	if isToolUnsupportedError(err) {
 		return false
 	}
-	return containsAnyFold(err, providerUnavailableNeedles)
+	var httpErr *llm.ProviderError
+	var status interface{ HTTPStatusCode() int }
+	code := 0
+	if errors.As(err, &httpErr) && httpErr != nil {
+		code = httpErr.StatusCode
+	} else if errors.As(err, &status) {
+		code = status.HTTPStatusCode()
+	} else if match := providerStatusText.FindStringSubmatch(err.Error()); match != nil {
+		code, _ = strconv.Atoi(match[1])
+	}
+	if code >= 400 {
+		switch code {
+		case 402, 429, 500, 502, 503, 504:
+			return true
+		case 400:
+			return llm.ClassifyError(err, code, "") == llm.FailQuotaExceeded
+		default:
+			return false
+		}
+	}
+	switch llm.ClassifyError(err, 0, "") {
+	case llm.FailRateLimit, llm.FailQuotaExceeded, llm.FailProviderDown:
+		return true
+	case llm.FailUnknown, llm.FailNone:
+		// 旧传输在调用方仍活跃时也可能返回文本形式的取消。
+		return containsAnyFold(err, []string{"free-models-per-day", "insufficient balance", "canceled"})
+	default:
+		return false
+	}
 }
 
 // mapKeys 返回 set 的所有键（顺序无关），供回退 exclude 集合传给 router.Fallback。

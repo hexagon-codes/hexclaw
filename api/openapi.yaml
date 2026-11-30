@@ -68,7 +68,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ChatSessionError"
         "422":
-          description: MODEL_CAPABILITY_MISMATCH
+          description: MODEL_CAPABILITY_MISMATCH or TASK_BUDGET_EXCEEDED
           content:
             application/json:
               schema:
@@ -22549,6 +22549,7 @@ components:
               type: string
               enum:
                 - MODEL_CAPABILITY_MISMATCH
+                - TASK_BUDGET_EXCEEDED
                 - UPSTREAM_RATE_LIMITED
                 - UPSTREAM_POOL_EXHAUSTED
                 - UPSTREAM_UNAVAILABLE
@@ -22927,6 +22928,9 @@ components:
             - completed
             - failed
             - cancelled
+        terminal_reason:
+          type: string
+          enum: [budget_exceeded]
       required:
         - version
         - event_id

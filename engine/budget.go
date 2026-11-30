@@ -64,7 +64,10 @@ func NewBudgetController(cfg BudgetConfig) *BudgetController {
 
 // Check 检查预算是否耗尽，返回 nil 表示预算充足
 func (b *BudgetController) Check() error {
-	return b.usage.CheckLimits(b.maxTokens, b.maxDuration, b.maxCost)
+	if err := b.usage.CheckLimits(b.maxTokens, b.maxDuration, b.maxCost); err != nil {
+		return fmt.Errorf("%w: %w", hruntime.ErrBudgetExceeded, err)
+	}
+	return nil
 }
 
 // RecordTokens 记录 token 使用量
