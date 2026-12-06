@@ -12,6 +12,7 @@ import (
 	"github.com/hexagon-codes/hexclaw/egress"
 	"github.com/hexagon-codes/hexclaw/scenarios/k12"
 	k12storage "github.com/hexagon-codes/hexclaw/scenarios/k12/storage"
+	"github.com/hexagon-codes/hexclaw/skill"
 )
 
 var errMaterialModelPreparationRequired = errors.New("material requires model preparation")
@@ -165,14 +166,15 @@ func (w *MaterialPreparationWorker) RunOnce(ctx context.Context) (did bool, err 
 		return true, w.Records.FinishMaterialPreparation(context.WithoutCancel(ctx), p, "queued", "Foreground work has priority", "{}")
 	}
 	if err != nil {
-		state, reason := "outcome_unknown", "Execution requires reconciliation"
-		if errors.Is(err, egress.ErrProviderNotSent) && !unknown {
+		state, reason := "failed", "Material preparation failed"
+		switch {
+		case unknown || errors.Is(err, k12storage.ErrMaterialPreparationUnknown):
+			state, reason = "outcome_unknown", "Execution requires reconciliation"
+		case errors.Is(err, egress.ErrProviderNotSent):
 			state, reason = "needs_review", "Material model request was not sent"
-		}
-		if errors.Is(err, egress.ErrProviderResponseProcessed) && !unknown {
+		case errors.Is(err, egress.ErrProviderResponseProcessed) || definitiveProviderResponse(err):
 			state, reason = "needs_review", err.Error()
-		}
-		if errors.Is(err, errMaterialModelPreparationRequired) {
+		case errors.Is(err, errMaterialModelPreparationRequired):
 			state, reason = "needs_review", "Model-based material preparation is not available"
 		}
 		finishErr := w.Records.FinishMaterialPreparation(context.WithoutCancel(ctx), p, state, reason, "{}")
@@ -259,6 +261,12 @@ func (e *materialPhysicalExecutor) ExecuteGradingPhysicalCall(ctx context.Contex
 	}
 	callCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	// 验算工具属于已认领的资料任务及物理调用。资料不借用学生会话身份。
+	callCtx = skill.WithAuthenticatedUser(callCtx, e.task.OwnerID)
+	identity := skill.CurrentInvocation(callCtx)
+	identity.AuthenticatedUserID = e.task.OwnerID
+	identity.RequestID, identity.ToolCallID = e.task.TaskID, invocation.ID
+	callCtx = skill.WithInvocationContext(callCtx, identity)
 	payload, callErr := send(callCtx)
 	if err = e.records.FinishMaterialInvocation(context.WithoutCancel(ctx), invocation, payload, callErr); err != nil {
 		return GradingPhysicalCallResult{}, gradingPhysicalNoRetryError{cause: err}

@@ -3,12 +3,18 @@ package api
 import (
 	"context"
 	"errors"
+	"net/http"
 	"testing"
 
 	"github.com/hexagon-codes/hexclaw/egress"
 	"github.com/hexagon-codes/hexclaw/scenarios/k12"
 	"github.com/hexagon-codes/hexclaw/scenarios/k12/usecase"
 )
+
+type materialHTTPFailure struct{ status int }
+
+func (e materialHTTPFailure) Error() string                   { return http.StatusText(e.status) }
+func (e materialHTTPFailure) ProviderResponseStatusCode() int { return e.status }
 
 type materialFailedSolver struct {
 	t       *testing.T
@@ -30,6 +36,8 @@ func TestMaterialPreparationNotSentAndUnknownRemainDistinctOnRestart(t *testing.
 		err                     error
 	}{
 		{"denied-before-send", "not_sent", "needs_review", egress.ErrProviderNotSent},
+		{"definitive-rate-limit", "failed", "needs_review", materialHTTPFailure{http.StatusTooManyRequests}},
+		{"definitive-service-error", "failed", "needs_review", materialHTTPFailure{http.StatusServiceUnavailable}},
 		{"timeout-after-dispatch", "outcome_unknown", "outcome_unknown", context.DeadlineExceeded},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -50,6 +58,14 @@ func TestMaterialPreparationNotSentAndUnknownRemainDistinctOnRestart(t *testing.
 			var status string
 			if err = db.QueryRow(`SELECT status FROM k12_material_invocations`).Scan(&status); err != nil || status != tc.invocation {
 				t.Fatalf("status=%s err=%v", status, err)
+			}
+			var response materialHTTPFailure
+			if errors.As(tc.err, &response) {
+				var code int
+				err = db.QueryRow(`SELECT json_extract(result_json, '$.http_status') FROM k12_material_invocations`).Scan(&code)
+				if err != nil || code != response.status {
+					t.Fatalf("provider response status=%d err=%v, want %d", code, err, response.status)
+				}
 			}
 			if err = records.RecoverMaterialPreparations(t.Context()); err != nil {
 				t.Fatal(err)

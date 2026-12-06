@@ -16,7 +16,9 @@ import (
 	"time"
 
 	"github.com/hexagon-codes/hexclaw/config"
+	"github.com/hexagon-codes/hexclaw/engine"
 	"github.com/hexagon-codes/hexclaw/knowledge"
+	"github.com/hexagon-codes/hexclaw/scenarios/k12/engineadapter"
 	"github.com/hexagon-codes/hexclaw/scenarios/k12/usecase"
 )
 
@@ -101,6 +103,32 @@ func TestMaterialPreparationJSONLValidatesReferencesWithoutTrustingPackageIDs(t 
 	}
 	if did, err := worker.RunOnce(t.Context()); err != nil || did {
 		t.Fatalf("completed replay %v %v", did, err)
+	}
+}
+
+func TestMaterialExecutableEnginePublishesExactMathWithoutProvider(t *testing.T) {
+	input := []byte(`{"schema_version":1,"id":"fraction","subject":"数学","stem":"(7/15) × (25/21) =","reference_answer":"5/9","grade_term":"六年级上"}
+{"schema_version":1,"id":"ratio","subject":"数学","stem":"把 0.96:1.44 化成最简单的整数比。","reference_answer":"2:3","grade_term":"六年级上"}
+{"schema_version":1,"id":"percentage","subject":"数学","stem":"360 × 5% =","reference_answer":"18","grade_term":"六年级上"}
+`)
+	db, records, worker, doc := materialImportFixture(t, "", materialExchangeInput("精算练习.jsonl", input))
+	unexpected := func(_ context.Context, spec engine.SubAgentSpec) (engine.SubAgentResult, error) {
+		t.Fatalf("精算资料不应走题目外部执行器：agent=%s program=%v", spec.Agent, spec.ProgramOnly)
+		return engine.SubAgentResult{}, nil
+	}
+	worker.Solver = engineadapter.NewSolveAdapter(engine.NewSolveSkill(unexpected, nil, engine.WithSolveProgramExecutor(unexpected)))
+	for range 3 {
+		if did, err := worker.RunOnce(t.Context()); !did || err != nil {
+			t.Fatalf("prepare did=%v err=%v", did, err)
+		}
+	}
+	summary, err := records.GetMaterialPreparationSummary(t.Context(), "desktop-user", doc)
+	if err != nil || summary.Counts["ready"] != 3 {
+		t.Fatalf("prepare summary=%+v err=%v", summary, err)
+	}
+	var proofs int
+	if err := db.QueryRow(`SELECT count(*) FROM k12_material_invocations WHERE execution_kind='local_deterministic' AND status='succeeded'`).Scan(&proofs); err != nil || proofs != 3 {
+		t.Fatalf("local proofs=%d err=%v", proofs, err)
 	}
 }
 

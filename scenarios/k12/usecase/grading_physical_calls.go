@@ -113,6 +113,10 @@ func HasGradingPhysicalCallExecutor(ctx context.Context) bool {
 
 // GradingProgramExecutionEnabled 不给旧任务补写当前算法合同。
 func GradingProgramExecutionEnabled(ctx context.Context) bool {
+	if k12.IsMaterialPreparation(ctx) {
+		// 资料准备以进程内精确求值及资料账本保存本地证明，不借用学生批改的程序执行账本。
+		return false
+	}
 	if executor, ok := ctx.Value(gradingPhysicalCallContextKey{}).(*durableGradingPhysicalCallExecutor); ok {
 		contract := executor.job.Fields.ModelSnapshot.MathExecutionContract
 		return contract == k12.MathExecutionContractProgramFirst || contract == k12.MathExecutionContractClassroom

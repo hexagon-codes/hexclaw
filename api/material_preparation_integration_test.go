@@ -21,6 +21,7 @@ import (
 	"github.com/hexagon-codes/hexclaw/scenarios/k12/engineadapter"
 	k12storage "github.com/hexagon-codes/hexclaw/scenarios/k12/storage"
 	"github.com/hexagon-codes/hexclaw/scenarios/k12/usecase"
+	"github.com/hexagon-codes/hexclaw/skill"
 	"github.com/hexagon-codes/hexclaw/storage/migrate"
 )
 
@@ -276,6 +277,10 @@ func (s *materialControlledSolver) Solve(ctx context.Context, problem, grade, co
 	}
 	_, err = usecase.ExecuteGradingPhysicalCall(ctx, usecase.GradingPhysicalCallSpec{Operation: k12.GradingItemOperationSolveVerify, RequestDigest: "material-verification"}, func(callCtx context.Context) (string, error) {
 		s.calls++
+		identity := skill.CurrentInvocation(callCtx)
+		if identity.AuthenticatedUserID != "desktop-user" || identity.RequestID == "" || identity.ToolCallID == "" {
+			s.t.Fatalf("资料独立验算必须保留认证归属和物理调用身份: %+v", identity)
+		}
 		if s.beforeCall != nil {
 			if err := s.beforeCall(callCtx, k12.GradingItemOperationSolveVerify); err != nil {
 				return "", err

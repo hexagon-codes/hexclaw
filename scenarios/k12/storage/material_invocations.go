@@ -143,14 +143,20 @@ func (s *Store) FinishMaterialInvocation(ctx context.Context, inv MaterialInvoca
 	status := "succeeded"
 	if callErr != nil {
 		status = "outcome_unknown"
+		var httpStatus int
+		var response interface{ ProviderResponseStatusCode() int }
+		if errors.As(callErr, &response) {
+			httpStatus = response.ProviderResponseStatusCode()
+		}
 		if errors.Is(callErr, egress.ErrProviderNotSent) {
 			status = "not_sent"
-		} else if errors.Is(callErr, egress.ErrProviderResponseProcessed) {
+		} else if httpStatus > 0 || errors.Is(callErr, egress.ErrProviderResponseProcessed) {
 			status = "failed"
 			failure, _ := json.Marshal(struct {
-				Error   string `json:"error"`
-				Payload string `json:"payload,omitempty"`
-			}{Error: callErr.Error(), Payload: payload})
+				Error      string `json:"error"`
+				Payload    string `json:"payload,omitempty"`
+				HTTPStatus int    `json:"http_status,omitempty"`
+			}{Error: callErr.Error(), Payload: payload, HTTPStatus: httpStatus})
 			payload = string(failure)
 		}
 	}
