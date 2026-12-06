@@ -2392,11 +2392,11 @@ func parseRecognitionLayoutQuestionV2(
 		dto.ParentProblemID != "" || dto.SubproblemNo != "" {
 		return usecase.RecognizedQuestion{}, fmt.Errorf("recognition must be exactly one standalone problem")
 	}
-	questions, err := parseRecognizedQuestions("[" + string(raw) + "]")
+	questions, err := parseRecognizedQuestionObservations("[" + string(raw) + "]")
 	if err != nil || len(questions) != 1 {
 		return usecase.RecognizedQuestion{}, fmt.Errorf("recognition is not one valid question")
 	}
-	questions[0] = clearPrintedFillBlankCandidateV2(questions[0])
+	questions[0] = clearPrintedFillBlankCandidateV2(usecase.NormalizeRecognizedQuestion(questions[0]))
 	if err := validateRecognitionProtocolResult(questions); err != nil {
 		return usecase.RecognizedQuestion{}, err
 	}
@@ -2473,6 +2473,22 @@ func recognitionLayoutFieldsAllowedV2(
 }
 
 func parseRecognizedQuestions(raw string) ([]usecase.RecognizedQuestion, error) {
+	questions, err := parseRecognizedQuestionObservations(raw)
+	if err != nil {
+		return nil, err
+	}
+	filtered := make([]usecase.RecognizedQuestion, 0, len(questions))
+	for _, question := range questions {
+		if sectionHeading.MatchString(question.Question) || likelyCroppedFragment(question.Question) {
+			continue
+		}
+		filtered = append(filtered, question)
+	}
+	return mergeRecognizedQuestions(nil, filtered), nil
+}
+
+// 冻结布局已独立确认目标及范围，原始观察不能再由旧裁片合并规则删除。
+func parseRecognizedQuestionObservations(raw string) ([]usecase.RecognizedQuestion, error) {
 	var dtos []recognizedDTO
 	if err := json.Unmarshal([]byte(sanitizeModelJSON(extractJSON(raw))), &dtos); err != nil {
 		return nil, fmt.Errorf(
@@ -2500,7 +2516,7 @@ func parseRecognizedQuestions(raw string) ([]usecase.RecognizedQuestion, error) 
 			)
 		}
 		question := strings.TrimSpace(adapter.NormalizeMathText(rawQuestion))
-		if question == "" || sectionHeading.MatchString(question) || likelyCroppedFragment(question) {
+		if question == "" {
 			continue
 		}
 		answerState, studentAnswer := normalizeRecognizedAnswer(d.AnswerState, d.StudentAnswer)
@@ -2527,7 +2543,7 @@ func parseRecognizedQuestions(raw string) ([]usecase.RecognizedQuestion, error) 
 		}
 		out = append(out, clearIncompleteModelSourceSectionPair(recognized))
 	}
-	return mergeRecognizedQuestions(nil, out), nil
+	return out, nil
 }
 
 // validateRawRecognizedProblemStructure 在答案规范化前检查模型原始父子字段，

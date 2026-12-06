@@ -9,6 +9,59 @@ import (
 	"testing"
 )
 
+func TestCompactInitialReadRecoversOnlyExplicitStandaloneNumber(t *testing.T) {
+	raw, err := os.ReadFile("testdata/initial_read_compact_footer_v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, label string
+		number      []string
+		section     any
+		kind        string
+		want        []string
+	}{
+		{name: "observed printed six", label: "6.", number: []string{}, kind: "question", want: []string{"6"}},
+		{name: "Chinese separator", label: "12、", number: []string{}, kind: "question", want: []string{"12"}},
+		{name: "existing number preserved", label: "6.", number: []string{"7"}, kind: "question", want: []string{"7"}},
+		{name: "bare value not numbering", label: "6", number: []string{}, kind: "question", want: []string{}},
+		{name: "hierarchy not inferred", label: "(6)", number: []string{}, kind: "question", want: []string{}},
+		{name: "mixed label not inferred", label: "第6题", number: []string{}, kind: "question", want: []string{}},
+		{name: "section not inferred", label: "6.", number: []string{}, section: 0, kind: "question", want: []string{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var envelope map[string]any
+			if err := json.Unmarshal(raw, &envelope); err != nil {
+				t.Fatal(err)
+			}
+			envelope["sections"] = []any{map[string]any{"path": []string{"一"}, "label": "一、计算"}}
+			target := envelope["targets"].([]any)[0].(map[string]any)
+			target["number"], target["label"], target["section"], target["kind"] = tc.number, tc.label, tc.section, tc.kind
+			changed, err := json.Marshal(envelope)
+			if err != nil {
+				t.Fatal(err)
+			}
+			entries, err := CanonicalRecognitionLayoutInitialReadEntriesV1(string(changed))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got struct {
+				Number []string `json:"source_number_path"`
+				Label  string   `json:"display_label"`
+			}
+			if err := json.Unmarshal(entries[0], &got); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got.Number, tc.want) || got.Label != tc.label {
+				t.Fatalf("number projection = %#v %q; want %#v %q", got.Number, got.Label, tc.want, tc.label)
+			}
+			if len(tc.want) == 0 && validateRecognitionLayoutSourceNumberV2(got.Number, got.Label) == nil {
+				t.Fatal("ambiguous unpaired numbering passed validation")
+			}
+		})
+	}
+}
+
 func TestRecognitionInitialReadCompactV1PreservesNonQuestionObservations(t *testing.T) {
 	raw, err := os.ReadFile("testdata/initial_read_compact_footer_v1.json")
 	if err != nil {

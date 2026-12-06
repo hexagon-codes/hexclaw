@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 )
 
 const RecognitionLayoutInitialReadCompactFormatV1 = "initial_read_compact_v1"
 
 var initialReadCompactTargetFieldsV1 = []string{"number", "label", "section", "shared", "region", "kind", "question", "subject", "answer_state", "student_answer", "confidence", "risks", "answer_bbox", "ownership"}
+
+var initialReadStandaloneNumberV1 = regexp.MustCompile(`^([1-9][0-9]*)[.、．]$`)
 
 type recognitionInitialReadCompactSectionV1 struct {
 	Path  []string
@@ -110,6 +113,12 @@ func expandRecognitionInitialReadCompactTargetV1(
 			return nil, fmt.Errorf("section reference is invalid")
 		}
 		section = sections[sectionIndex]
+	}
+	// 印刷标签已经给出完整独立题号时，仅补齐冗余表示；不从顺序或层级推断。
+	if *kind == "question" && len(number) == 0 && len(section.Path) == 0 && section.Label == "" {
+		if match := initialReadStandaloneNumberV1.FindStringSubmatch(*label); len(match) == 2 {
+			number = []string{match[1]}
+		}
 	}
 	shared := make([]string, 0, len(sharedIndices))
 	seen := make(map[int]struct{}, len(sharedIndices))

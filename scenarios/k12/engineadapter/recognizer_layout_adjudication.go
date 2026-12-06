@@ -184,7 +184,7 @@ func (a *RecognizerAdapter) recognizeLayoutAdjudicationV2(ctx context.Context, p
 	if plan.ScopeInput != nil && k12.RecognitionImageSourceUprightReviewEnabled(plan.ScopeInput.SourceReviewPolicy) {
 		prompt += "\nTranscribe printed text verbatim, character by character, including short words, modifiers and full proper names. Do not abbreviate, paraphrase, substitute familiar textbook wording, or complete clipped text from memory. Preserve visible wording even when another edition differs. Report uncertain or missing characters through the existing uncertainty fields rather than silently omitting them.\n"
 	}
-	if plan.ScopeInput != nil && plan.ScopeInput.SourceComparisonPolicy == k12.RecognitionImageSourceComparisonPolicyV2 &&
+	if plan.ScopeInput != nil && k12.RecognitionScopedTranscriptionEnabled(plan.ScopeInput.SourceComparisonPolicy) &&
 		initial.question.Subject == "数学" && reread.question.Subject == "数学" {
 		prompt += adjudicatedActiveWorkPrompt
 	}
@@ -226,7 +226,7 @@ func (a *RecognizerAdapter) recognizeLayoutAdjudicationV2(ctx context.Context, p
 		settlement.Adopted = settlement.MatchedQuestionPrior != "" && settlement.MatchedAnswerPrior != ""
 		if settlement.Adopted {
 			settlement.ResultKind, settlement.ResultJSON = candidate.ResultKind, candidate.ResultJSON
-			if plan.ScopeInput != nil && plan.ScopeInput.SourceComparisonPolicy == k12.RecognitionImageSourceComparisonPolicyV2 &&
+			if plan.ScopeInput != nil && k12.RecognitionScopedTranscriptionEnabled(plan.ScopeInput.SourceComparisonPolicy) &&
 				qp && qr && ar && settlement.FinalAnswerEvidence != nil {
 				settlement.ResultJSON = projectAdjudicatedActiveAnswer(candidate.ResultJSON, *initial.question, *reread.question, *reviewed.question, settlement.FinalAnswerEvidence.RawTranscription)
 			}

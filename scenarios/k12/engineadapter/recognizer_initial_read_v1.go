@@ -142,6 +142,17 @@ func buildRecognitionReviewPromptV1(targets []k12.RecognitionLayoutTargetV2) (st
 	return "Independently transcribe these original-image crops. No previous reading or computed answer is supplied. Inspect every printed operand, operator and unit and identify only each target's own active handwriting. Do not solve, correct, infer missing pixels or borrow a neighboring target's answer. Preserve all unresolved source and ownership risks. Transcribe every visible active handwritten line verbatim, including the final Chinese answer sentence (for example, \"答：...\"), even when it repeats a value already shown in the calculation; do not summarize or omit any such line.\n\n" + prompt, nil
 }
 
+func recognitionInitialReadGeometryPromptV1(scope *k12.RecognitionImageScopeInputV1, pagePNG []byte) (string, error) {
+	if scope == nil || scope.SourceCoordinatePolicy != k12.RecognitionSourceAbsolutePixels {
+		return "", nil
+	}
+	geometry, err := png.DecodeConfig(bytes.NewReader(pagePNG))
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("\nSource image geometry: width=%d pixels, height=%d pixels. The origin is the top-left corner. All region and answer_bbox coordinates refer to these original source pixels, not a resized preview, a 0..1000 normalized scale, or a contact sheet. A region is [x,y,width,height], with x+width<=%d and y+height<=%d. Include the entire printed question and its own answer area. Do not estimate the page dimensions from how the image is displayed.\n", geometry.Width, geometry.Height, geometry.Width, geometry.Height), nil
+}
+
 func (a *RecognizerAdapter) recognizeLayoutInitialReadV1(ctx context.Context, sourceImage []byte, headerDigest string) ([]usecase.RecognizedQuestion, error) {
 	executionPolicy := k12.RecognitionExecutionPolicyFromContext(ctx)
 	prompt, err := buildRecognitionInitialReadPromptForPolicy(executionPolicy)
@@ -166,6 +177,12 @@ func (a *RecognizerAdapter) recognizeLayoutInitialReadV1(ctx context.Context, so
 		cancel()
 		return nil, err
 	}
+	geometryPrompt, err := recognitionInitialReadGeometryPromptV1(scopeInput, page.PNG)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	prompt += geometryPrompt
 	initialReadCtx := k12.WithRecognitionLayoutInitialReadJSONOutput(physicalCtx)
 	whole, err := a.callRecognitionVisionPhysical(initialReadCtx, k12.RecognitionPhysicalCall{PlanVersion: k12.RecognitionPlanVersionV2, PlanDigest: headerDigest, Unit: k12.RecognitionPhysicalUnitWholePage, Image: page.PNG}, prompt)
 	cancel()

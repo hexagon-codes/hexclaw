@@ -39,7 +39,7 @@ func (d Deps) finalAnswerClassroomGuide(ctx context.Context, req ParentTeachingG
 
 func currentSingleObservedAnswer(q RecognizedQuestion) bool {
 	source := q.ImageSourceContext
-	return source != nil && source.Version == k12.RecognitionImageScopeVersionV1 && source.SourceComparisonPolicy == k12.RecognitionImageSourceComparisonPolicyV2 &&
+	return source != nil && source.Version == k12.RecognitionImageScopeVersionV1 && k12.RecognitionScopedTranscriptionEnabled(source.SourceComparisonPolicy) &&
 		source.ScopeDigest != "" && len(source.TargetIDs) == 1
 }
 

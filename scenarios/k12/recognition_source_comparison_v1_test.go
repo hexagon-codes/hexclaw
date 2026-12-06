@@ -8,6 +8,26 @@ import (
 	"testing"
 )
 
+func TestFrozenParenthesizedQuestionNumberKeepsBodyNumbers(t *testing.T) {
+	for _, tc := range []struct{ raw, label, want string }{
+		{"（30）《九章算术》先通分。", "（30）", "《九章算术》先通分。"},
+		{"(30)《九章算术》先通分。", "（30）", "《九章算术》先通分。"},
+		{"（30）已知分数2/9，求商。", "(30)", "已知分数2/9，求商。"},
+		{"(30) 2/9÷3/5=", "(30)", "2/9÷3/5="},
+		{"(31)《九章算术》先通分。", "(30)", "(31)《九章算术》先通分。"},
+		{"(30.5)÷5=", "(30)", "(30.5)÷5="},
+		{"(30)x=90", "(30)", "(30)x=90"},
+		{"（30）千克大米分成5份。", "（30）", "（30）千克大米分成5份。"},
+		{"（30）求面积。", "30.", "（30）求面积。"},
+	} {
+		t.Run(tc.raw, func(t *testing.T) {
+			if got := RecognitionQuestionSourceTextV1(tc.raw, []string{"30"}, tc.label); got != tc.want {
+				t.Fatalf("comparison copy = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestRecognitionFinalAnswerV2SeparatesInitialConfidenceFromIndependentProof(t *testing.T) {
 	value := func(v float64) *float64 { return &v }
 	base := RecognitionFinalAnswerSourceV1{Question: "7/9×3/14=", Subject: "数学", AnswerState: "present", Confidence: value(0.99)}

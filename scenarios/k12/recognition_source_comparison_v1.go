@@ -30,6 +30,13 @@ func RecognitionQuestionSourceTextV1(value string, numberPath []string, label st
 	text = RecognitionSourcePlainTextV1(text)
 	text = strings.NewReplacer(`\qquad`, " ", `\quad`, " ", `\ `, " ", "−", "-").Replace(text)
 	text = strings.TrimSpace(text)
+	if label == "("+numberPath[0]+")" || label == "（"+numberPath[0]+"）" {
+		for _, prefix := range []string{"(" + numberPath[0] + ")", "（" + numberPath[0] + "）"} {
+			if rest, ok := strings.CutPrefix(text, prefix); ok && printedQuestionFollowsNumberV1(rest) {
+				return sourceGroupedCoefficientFractionV1.ReplaceAllString(strings.TrimSpace(rest), `$1($2)/($3)$4`)
+			}
+		}
+	}
 	if rest, ok := strings.CutPrefix(text, numberPath[0]+"、"); ok {
 		return sourceGroupedCoefficientFractionV1.ReplaceAllString(strings.TrimSpace(rest), `$1($2)/($3)$4`)
 	}
@@ -44,6 +51,20 @@ func RecognitionQuestionSourceTextV1(value string, numberPath []string, label st
 		}
 	}
 	return sourceGroupedCoefficientFractionV1.ReplaceAllString(text, `$1($2)/($3)$4`)
+}
+
+// 括号后的系数、数值和单位仍属于正文，不依据题号巧合删除。
+func printedQuestionFollowsNumberV1(rest string) bool {
+	trimmed := strings.TrimSpace(rest)
+	for _, unit := range []string{"厘米", "毫米", "千米", "千克", "小时", "分钟", "平方", "立方", "米", "克", "元", "角", "分", "秒"} {
+		if strings.HasPrefix(trimmed, unit) {
+			return false
+		}
+	}
+	for _, first := range rest {
+		return unicode.IsSpace(first) || unicode.Is(unicode.Han, first) || strings.ContainsRune("《「『“‘", first)
+	}
+	return false
 }
 
 // RecognitionSourcePlainTextV1 保留既有来源排版投影；分数显式加括号，不计算数值。
