@@ -1964,6 +1964,9 @@ func runServe(configFile, feishuAppID, feishuSecret, telegramToken string, deskt
 			if providerAttempt != nil {
 				err = providerAttempt.Reconcile(err)
 			}
+			if observed, ok := engine.ObservedSubAgentOutput(err); gradingCall && ok {
+				return engine.SubAgentResult{Output: observed, SessionID: msg.SessionID}, err
+			}
 			return engine.SubAgentResult{}, err
 		}
 		// msg.SessionID 经 Process 解析后即子会话 id；session-mode 回传供后续续聊。

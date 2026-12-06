@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"strconv"
 
 	"github.com/hexagon-codes/hexclaw/adapter"
@@ -32,6 +33,23 @@ type SubAgentResult struct {
 	ExecutionReceipt  *CodeExecutionReceipt      `json:"execution_receipt,omitempty"`  // 随既有结果保存实际执行证据
 	ExecutionReceipts []CodeExecutionReceipt     `json:"execution_receipts,omitempty"` // 保留逐调用事实，选中的数学证明另行关联
 	Generation        *SolveGenerationAttachment `json:"generation,omitempty"`
+}
+
+type observedSubAgentOutputError struct {
+	cause  error
+	output string
+}
+
+func (e *observedSubAgentOutputError) Error() string { return e.cause.Error() }
+func (e *observedSubAgentOutputError) Unwrap() error { return e.cause }
+
+// ObservedSubAgentOutput 只读取引擎已接收的失败观察，不把正文升级为成功或执行证明。
+func ObservedSubAgentOutput(err error) (string, bool) {
+	var observed *observedSubAgentOutputError
+	if errors.As(err, &observed) && observed.output != "" {
+		return observed.output, true
+	}
+	return "", false
 }
 
 // SubAgentExecFunc 执行一个子 Agent spec。由 cmd/hexclaw 注入（内部经 eng.Process 跑子任务）。

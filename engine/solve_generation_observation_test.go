@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/hexagon-codes/hexclaw/egress"
@@ -47,6 +48,10 @@ func TestSolveGenerationExecutionObservationKeepsStrictWireFields(t *testing.T) 
 		{"absent", "", true},
 		{"string", `,"execution_evidence":"EXECUTION_RUN_ID: observation-only"`, true},
 		{"null is absent", `,"execution_evidence":null`, true},
+		{"run id observation", `,"EXECUTION_RUN_ID":"observation-only"`, true},
+		{"null run id observation", `,"EXECUTION_RUN_ID":null`, true},
+		{"run id object", `,"EXECUTION_RUN_ID":{}`, false},
+		{"run id numeric", `,"EXECUTION_RUN_ID":1`, false},
 		{"object", `,"execution_evidence":{}`, false},
 		{"array", `,"execution_evidence":[]`, false},
 		{"boolean", `,"execution_evidence":true`, false},
@@ -63,5 +68,17 @@ func TestSolveGenerationExecutionObservationKeepsStrictWireFields(t *testing.T) 
 	}
 	if _, err := decodeSolveGeneration(SubAgentResult{Output: `{"schema":"solve_with_teaching_report_v2","parent_guide":{"answer":"2"},"execution_evidence":"observation"}`}); !errors.Is(err, egress.ErrProviderResponseProcessed) {
 		t.Fatalf("missing solution was accepted: %v", err)
+	}
+}
+
+func TestSolveGenerationRunIDObservationNeverCreatesExecutionEvidence(t *testing.T) {
+	raw := `{"schema":"solve_with_teaching_report_v2","solution":"35-12=23。\n答案：鸡23只，兔12只","parent_guide":{"answer":"鸡23只，兔12只"},"EXECUTION_RUN_ID":"invented"}`
+	trusted := []CodeExecutionReceipt{{RunID: "host-generated"}}
+	got, err := decodeSolveGeneration(SubAgentResult{Output: raw, ExecutionReceipts: trusted})
+	if err != nil || got.Generation == nil || got.Generation.RawResponse != raw {
+		t.Fatalf("run observation rejected: %v", err)
+	}
+	if got.ExecutionReceipt != nil || !reflect.DeepEqual(got.ExecutionReceipts, trusted) || strings.Contains(got.Output, "invented") {
+		t.Fatal("model run observation changed host execution evidence or solution")
 	}
 }

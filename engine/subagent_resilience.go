@@ -132,10 +132,15 @@ func runSubAgentWithRetry(ctx context.Context, execFn SubAgentExecFunc, spec Sub
 			trace.L(ctx).Info("subagent attempt completed", "stage", "attempt", "run_id", spec.RunID, "agent", spec.Agent, "output", res.Output, "result_session_id", res.SessionID, "attempt", attemptNumber, "max_attempts", maxAttempts, "elapsed_ms", time.Since(attemptStarted).Milliseconds())
 			return res, nil
 		}
+		failureOutput := res.Output
+		if _, observed := ObservedSubAgentOutput(err); observed {
+			// 原始失败观察只进入归属账本，不复制到通用运行日志。
+			failureOutput = ""
+		}
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			trace.L(ctx).Warn("subagent attempt cancelled", "stage", "attempt", "run_id", spec.RunID, "agent", spec.Agent, "task", spec.Task, "output", res.Output, "result_session_id", res.SessionID, "attempt", attemptNumber, "max_attempts", maxAttempts, "error", err, "elapsed_ms", time.Since(attemptStarted).Milliseconds())
+			trace.L(ctx).Warn("subagent attempt cancelled", "stage", "attempt", "run_id", spec.RunID, "agent", spec.Agent, "task", spec.Task, "output", failureOutput, "result_session_id", res.SessionID, "attempt", attemptNumber, "max_attempts", maxAttempts, "error", err, "elapsed_ms", time.Since(attemptStarted).Milliseconds())
 		} else {
-			trace.L(ctx).Warn("subagent attempt failed", "stage", "attempt", "run_id", spec.RunID, "agent", spec.Agent, "task", spec.Task, "output", res.Output, "result_session_id", res.SessionID, "attempt", attemptNumber, "max_attempts", maxAttempts, "error", err, "elapsed_ms", time.Since(attemptStarted).Milliseconds())
+			trace.L(ctx).Warn("subagent attempt failed", "stage", "attempt", "run_id", spec.RunID, "agent", spec.Agent, "task", spec.Task, "output", failureOutput, "result_session_id", res.SessionID, "attempt", attemptNumber, "max_attempts", maxAttempts, "error", err, "elapsed_ms", time.Since(attemptStarted).Milliseconds())
 		}
 		lastErr, lastRes = err, res
 		if !isTransientErr(err) {

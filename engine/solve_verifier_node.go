@@ -355,7 +355,7 @@ func parseVerificationProgram(raw string, input *verificationInput) (verificatio
 	if err := decoder.Decode(new(any)); err != io.EOF {
 		return program, fmt.Errorf("verification program contains extra content")
 	}
-	if strings.TrimSpace(program.Program) == "" || strings.TrimSpace(program.Note) == "" ||
+	if strings.TrimSpace(program.Program) == "" ||
 		(program.Scope != "IN_SCOPE" && program.Scope != "OUT_OF_SCOPE") {
 		return program, fmt.Errorf("verification program is incomplete")
 	}
@@ -434,10 +434,14 @@ func (e *ReActEngine) completeStandaloneVerification(ctx context.Context, sessio
 		return nil, err
 	}
 	processed := true
+	observedRaw := ""
 	defer func() {
 		// 已响应的格式/运行失败是本地确定失败；取消或运行超时仍保留未知停止边界。
 		if processed && runErr != nil && !errors.Is(runErr, context.Canceled) && !errors.Is(runErr, context.DeadlineExceeded) {
 			runErr = errors.Join(egress.ErrProviderResponseProcessed, runErr)
+			if observedRaw != "" {
+				runErr = &observedSubAgentOutputError{cause: runErr, output: observedRaw}
+			}
 		}
 	}()
 	ctx = withToolReplyMetaSink(ctx)
@@ -447,6 +451,9 @@ func (e *ReActEngine) completeStandaloneVerification(ctx context.Context, sessio
 	var originalProgram verificationProgram
 	var originalRaw string
 	for attempt := 0; ; attempt++ {
+		if resp != nil {
+			observedRaw = resp.Content
+		}
 		if resp == nil || resp.HasToolCalls() || resp.FinishReason == "length" {
 			return nil, fmt.Errorf("verification program response is incomplete")
 		}

@@ -102,6 +102,21 @@ func TestStandaloneVerificationRequiresTrustedInputAndCodeExec(t *testing.T) {
 	}
 }
 
+func TestObservedSubAgentOutputRequiresReceivedResponse(t *testing.T) {
+	for _, err := range []error{nil, errors.New("provider transport failed"), context.DeadlineExceeded} {
+		if raw, ok := ObservedSubAgentOutput(err); ok || raw != "" {
+			t.Fatal("unobserved error invented a provider response")
+		}
+	}
+	err := &observedSubAgentOutputError{cause: egress.ErrProviderResponseProcessed, output: "private observed response"}
+	if strings.Contains(err.Error(), err.output) {
+		t.Fatal("provider observation leaked into the error message")
+	}
+	if raw, ok := ObservedSubAgentOutput(fmt.Errorf("wrapped: %w", err)); !ok || raw != err.output {
+		t.Fatal("wrapping lost the original observation")
+	}
+}
+
 func TestSolveSelectedSolverExecutionReachesIndependentAudit(t *testing.T) {
 	for _, tc := range []struct {
 		name, stdout               string
@@ -326,6 +341,9 @@ func TestStandaloneVerificationIdentifiesProcessedResponseFailures(t *testing.T)
 			reply, err := eng.Process(ctx, msg)
 			if reply != nil || !errors.Is(err, egress.ErrProviderResponseProcessed) || !strings.Contains(err.Error(), tc.reason) {
 				t.Fatalf("local failure lost processed-response identity: reply=%+v err=%v", reply, err)
+			}
+			if observed, ok := ObservedSubAgentOutput(err); !ok || observed != tc.response {
+				t.Fatal("processed verification failure lost the original provider response")
 			}
 			provider.mu.Lock()
 			calls := len(provider.requests)

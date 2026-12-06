@@ -86,6 +86,8 @@ type parentGuideAudit struct {
 	SourceDigest string            `json:"source_digest"`
 	Scope        string            `json:"scope"`
 	Fields       []guideFieldAudit `json:"fields"`
+	// 可选观察说明不参与范围、字段或工具回执判定。
+	Note string `json:"note,omitempty"`
 	// 仅由同次独立验算的真实 stdout 与过程结论设置，不从模型 JSON 读取。
 	verifiedQuantity string
 }
@@ -133,6 +135,7 @@ func decodeSolveGeneration(result SubAgentResult) (SubAgentResult, error) {
 		Guide    json.RawMessage `json:"parent_guide"`
 		// 兼容模型附带的字符串观察；null等同未提供，不能据此构造可信执行回执。
 		ExecutionObservation *string `json:"execution_evidence,omitempty"`
+		RunIDObservation     *string `json:"EXECUTION_RUN_ID,omitempty"`
 	}
 	decoder := json.NewDecoder(strings.NewReader(text))
 	decoder.DisallowUnknownFields()
