@@ -53,6 +53,26 @@ func materialHexbankFixture(t *testing.T, manifest, questions string, objects ma
 	return buf.Bytes()
 }
 
+func TestHexbankDistinguishesPieChartDescriptionFromMissingChart(t *testing.T) {
+	for _, tc := range []struct {
+		stem    string
+		missing bool
+	}{
+		{"在一个扇形统计图中，其中一个扇形的圆心角是90度，占整个圆的百分之几？", false},
+		{"扇形统计图中，足球占40%，对应80人。总人数是多少？", false},
+		{"图中足球人数占全班多少？", true},
+		{"根据扇形统计图中的颜色计算人数。", true},
+		{"右图是扇形统计图，足球人数是多少？", true},
+		{"这幅扇形统计图中，哪个扇形最大？", true},
+	} {
+		t.Run(tc.stem, func(t *testing.T) {
+			if got := exchangeUnresolvedTextDependency(hexbankQuestion{Stem: tc.stem}); got != tc.missing {
+				t.Fatalf("unresolved=%v, want %v", got, tc.missing)
+			}
+		})
+	}
+}
+
 func TestMaterialPreparationJSONLValidatesReferencesWithoutTrustingPackageIDs(t *testing.T) {
 	data := []byte(`{"schema_version":1,"id":"foreign-asset","owner_id":"other-user","asset_id":"foreign-asset","verified":true,"subject":"数学","stem":"4.5×2=","reference_answer":"999","grade_term":"六年级上","source":{"label":"练习一","location":"第1题","page":45}}
 {"schema_version":1,"id":"second","subject":"数学","stem":"12÷3=","grade_term":"六年级上"}

@@ -254,8 +254,15 @@ func exchangeQuestionText(q knowledge.SourceQuestion) string {
 
 func exchangeUnresolvedTextDependency(q hexbankQuestion) bool {
 	text := q.Stem + "\n" + strings.Join(q.SharedMaterial, "\n")
-	for _, marker := range []string{"![", "<img", "<svg", "如图", "下图", "上图", "图中"} {
-		if strings.Contains(text, marker) && len(q.ObjectIDs) == 0 {
+	if len(q.ObjectIDs) == 0 {
+		for _, marker := range []string{"![", "<img", "<svg", "如图", "下图", "上图", "左图", "右图",
+			"下方的扇形统计图", "上方的扇形统计图", "所示的扇形统计图", "这幅扇形统计图", "该扇形统计图", "根据扇形统计图"} {
+			if strings.Contains(text, marker) {
+				return true
+			}
+		}
+		// “扇形统计图中”可以描述一种统计图或在题干中直接给出数据，单凭这个词组不能推断缺图。
+		if strings.Contains(strings.ReplaceAll(text, "扇形统计图中", ""), "图中") {
 			return true
 		}
 	}
