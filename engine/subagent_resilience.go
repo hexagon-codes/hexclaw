@@ -58,7 +58,7 @@ func isTransientErr(err error) bool {
 	if err == nil {
 		return false
 	}
-	if errors.Is(err, egress.ErrDenied) {
+	if errors.Is(err, egress.ErrDenied) || errors.Is(err, errSolveGenerationEnvelope) {
 		return false
 	}
 	if errors.Is(err, errSubAgentEmptyOutput) {

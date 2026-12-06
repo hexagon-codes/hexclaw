@@ -401,7 +401,7 @@ func (o *SolveSkill) Execute(ctx context.Context, args map[string]any) (*skill.R
 		if solveTeachingVersionSupported(outputVersion) {
 			sp = withVersionedParentGuideGeneration(sp, outputVersion, teachingContract)
 		}
-		result, err := o.runSolveAgentResult(childCtx, sp)
+		result, usedSpec, err := o.runSolveGeneration(childCtx, sp)
 		if err != nil {
 			solverErrs = append(solverErrs, err)
 			if solveExecutionMustStop(childCtx, err) {
@@ -412,7 +412,7 @@ func (o *SolveSkill) Execute(ctx context.Context, args map[string]any) (*skill.R
 		}
 		if strings.TrimSpace(result.Output) != "" {
 			sols = append(sols, solverSolution{output: result.Output, answer: extractFinalAnswer(result.Output), generation: result.Generation,
-				executionReceipt: result.ExecutionReceipt, executionTask: sp.Task})
+				executionReceipt: result.ExecutionReceipt, executionTask: usedSpec.Task})
 		}
 	}
 	if len(sols) == 0 {

@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,52 @@ import (
 
 	"github.com/hexagon-codes/hexclaw/egress"
 )
+
+type unknownGenerationTransport struct{}
+
+func (unknownGenerationTransport) Error() string                { return "provider response timeout" }
+func (unknownGenerationTransport) Unwrap() error                { return context.DeadlineExceeded }
+func (unknownGenerationTransport) SubAgentRetryable() bool      { return false }
+func (unknownGenerationTransport) SolveExecutionMustStop() bool { return true }
+
+func TestVersionedSolveRetriesOnlyKnownInvalidGenerationEnvelope(t *testing.T) {
+	const valid = `{"schema":"solve_with_teaching_report_v2","solution":"答案：自西向东","parent_guide":{}}`
+	const invalid = `{"schema":"solve_with_teaching_report_v2","solution":"答案：自西向东","parent_guide":{},"checking_method":"观察"}`
+	for _, tc := range []struct {
+		name, first, next string
+		firstErr          error
+		wantCalls         int
+		wantErr           bool
+	}{
+		{"accepted first response", valid, "", nil, 1, false},
+		{"extra top-level field", invalid, valid, nil, 2, false},
+		{"second invalid response", invalid, invalid, nil, 2, true},
+		{"transport result unknown", "", valid, unknownGenerationTransport{}, 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			o := NewSolveSkill(func(_ context.Context, spec SubAgentSpec) (SubAgentResult, error) {
+				calls++
+				if calls == 1 {
+					return SubAgentResult{Output: tc.first}, tc.firstErr
+				}
+				if !strings.Contains(spec.Task, solveGenerationRepairReminder) || !strings.HasSuffix(spec.RunID, "-format") {
+					t.Fatal("format retry did not use a distinct request identity")
+				}
+				return SubAgentResult{Output: tc.next}, nil
+			}, NewSubAgentRegistry(""))
+			spec := withVersionedParentGuideGeneration(SubAgentSpec{RunID: "format-test", Agent: solverAgentName, Source: solveDispatchSource, Task: "求地球自转方向"}, solveWithTeachingReportV2, "")
+			// 持久调用方保留占位和传输错误，禁止通用执行器自行重试。
+			r, used, err := o.runSolveGeneration(WithCallerOwnedExecution(t.Context()), spec)
+			if calls != tc.wantCalls || (err != nil) != tc.wantErr {
+				t.Fatalf("calls=%d err=%v", calls, err)
+			}
+			if err == nil && (r.Generation == nil || r.Output != "答案：自西向东" || calls == 2 && used.Task == spec.Task) {
+				t.Fatalf("successful generation lost original output or attempt identity: %+v", r)
+			}
+		})
+	}
+}
 
 func TestSolveGenerationExecutionObservationPreservesActualResponseAndTrustedReceipts(t *testing.T) {
 	for i := 1; i <= 2; i++ {

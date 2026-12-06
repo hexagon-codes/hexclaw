@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"regexp"
@@ -18,6 +19,23 @@ import (
 const solveWithParentGuideV1 = "solve_with_parent_guide_v1"
 
 const solveWithTeachingReportV2 = "solve_with_teaching_report_v2"
+
+var errSolveGenerationEnvelope = errors.New("invalid solve generation envelope")
+
+const solveGenerationRepairReminder = "\n\nThe previous response did not match the JSON envelope. Return exactly one JSON object with top-level fields schema, solution, and parent_guide. Put checking_method and all other teaching fields inside parent_guide. Keep the original task and its answer requirements. Do not include text outside the JSON."
+
+// runSolveGeneration permits a single new, separately recorded attempt after an observed invalid envelope.
+func (o *SolveSkill) runSolveGeneration(ctx context.Context, spec SubAgentSpec) (SubAgentResult, SubAgentSpec, error) {
+	result, err := o.runSolveAgentResult(ctx, spec)
+	if spec.generationVersion != solveWithTeachingReportV2 || !errors.Is(err, errSolveGenerationEnvelope) ||
+		solveExecutionMustStop(ctx, err) {
+		return result, spec, err
+	}
+	spec.RunID += "-format"
+	spec.Task += solveGenerationRepairReminder
+	result, err = o.runSolveAgentResult(ctx, spec)
+	return result, spec, err
+}
 
 type solveGenerationFormatKey struct{}
 
@@ -140,10 +158,10 @@ func decodeSolveGeneration(result SubAgentResult) (SubAgentResult, error) {
 	decoder := json.NewDecoder(strings.NewReader(text))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&envelope); err != nil {
-		return result, fmt.Errorf("solve generation is invalid: %w: %w", err, egress.ErrProviderResponseProcessed)
+		return result, fmt.Errorf("solve generation is invalid: %w: %w: %w", err, errSolveGenerationEnvelope, egress.ErrProviderResponseProcessed)
 	}
 	if err := decoder.Decode(new(any)); err != io.EOF || !solveTeachingVersionSupported(envelope.Schema) || strings.TrimSpace(envelope.Solution) == "" {
-		return result, fmt.Errorf("solve generation is incomplete: %w", egress.ErrProviderResponseProcessed)
+		return result, fmt.Errorf("solve generation is incomplete: %w: %w", errSolveGenerationEnvelope, egress.ErrProviderResponseProcessed)
 	}
 	result.Output = envelope.Solution
 	result.Generation = &SolveGenerationAttachment{OutputVersion: envelope.Schema, RawResponse: raw, ParentGuideJSON: string(envelope.Guide)}
