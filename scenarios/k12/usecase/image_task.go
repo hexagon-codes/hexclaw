@@ -159,12 +159,14 @@ type ImageTaskView struct {
 	Dispatch k12.ImageTaskDispatch
 	// ClassificationInvocationStatus 只供内部编排区分明确失败与结果未知，不进入公开 DTO。
 	ClassificationInvocationStatus k12.ImageTaskInvocationStatus `json:"-"`
-	Homework                       *k12.HomeworkSubmission
-	HomeworkProjection             *ImageTaskHomeworkProjection
-	Creative                       *k12.CreativeWorkIntake
-	CreativeDisplayName            string
-	CreativeWork                   *CreativeWorkView
-	CreativeFeedback               string
+	// ClassificationRetryPending 来自原调用账本，渠道不再按路由阶段决定恢复资格。
+	ClassificationRetryPending bool `json:"-"`
+	Homework                   *k12.HomeworkSubmission
+	HomeworkProjection         *ImageTaskHomeworkProjection
+	Creative                   *k12.CreativeWorkIntake
+	CreativeDisplayName        string
+	CreativeWork               *CreativeWorkView
+	CreativeFeedback           string
 	// CreativeFeedbackRetryable 只投影当前作品点评调用账本的安全重试事实。
 	CreativeFeedbackRetryable  bool
 	ActiveInvocationDeadlineAt int64
@@ -1363,6 +1365,10 @@ func (c *ImageTaskCoordinator) recoverySafe(
 	ctx context.Context,
 	dispatch k12.ImageTaskDispatch,
 ) (bool, error) {
+	if dispatch.Status == k12.ImageTaskStatusFailed && dispatch.FailureKind == "classification_rate_limited" {
+		invocation, err := c.Records.GetLatestImageTaskClassificationInvocation(ctx, dispatch.AgentName, dispatch.DispatchID)
+		return err == nil && invocation.ClassificationAutomaticRetryAt(dispatch, c.now()) > 0, err
+	}
 	if dispatch.Status == k12.ImageTaskStatusRouting {
 		invocation, err := c.Records.GetLatestImageTaskClassificationInvocation(
 			ctx,
@@ -1466,6 +1472,10 @@ func (c *ImageTaskCoordinator) Run(
 		return ImageTaskView{}, err
 	}
 	defer finish()
+	return c.runImageTask(ctx, agentName, dispatchID)
+}
+
+func (c *ImageTaskCoordinator) runImageTask(ctx context.Context, agentName, dispatchID string) (ImageTaskView, error) {
 	dispatch, err := c.Records.GetImageTaskDispatch(
 		ctx, strings.TrimSpace(agentName), strings.TrimSpace(dispatchID),
 	)
@@ -1478,6 +1488,12 @@ func (c *ImageTaskCoordinator) Run(
 	}
 	if view.homeworkCompleted {
 		return view, nil
+	}
+	if view.ClassificationRetryPending {
+		dispatch, err = c.prepareAutomaticClassificationRetry(ctx, dispatch)
+		if err != nil {
+			return view, err
+		}
 	}
 	switch dispatch.Status {
 	case k12.ImageTaskStatusRouting:
@@ -1568,11 +1584,13 @@ func (c *ImageTaskCoordinator) Run(
 				failureKind = "model_capability_unverified"
 				retrySafe = false
 			}
-			_ = c.Records.FailImageTaskInvocation(
-				context.WithoutCancel(ctx), dispatch.AgentName, invocation.InvocationID,
-				failureKind, unknown, retrySafe,
-			)
+			if saveErr := c.failClassificationInvocation(context.WithoutCancel(ctx), dispatch, invocation, classifyErr, failureKind, unknown, retrySafe); saveErr != nil {
+				return view, errors.Join(classifyErr, saveErr)
+			}
 			failed, _ := c.Get(context.WithoutCancel(ctx), dispatch.AgentName, dispatch.DispatchID)
+			if failed.ClassificationRetryPending && ctx.Err() == nil {
+				return c.runImageTask(ctx, dispatch.AgentName, dispatch.DispatchID)
+			}
 			return failed, fmt.Errorf("classify image task: %w", classifyErr)
 		}
 		routingStartedAt := time.Now()
@@ -1651,6 +1669,7 @@ func (c *ImageTaskCoordinator) projectTarget(
 			view.ActiveInvocationDeadlineAt = invocation.DeadlineAt
 		}
 		view.ClassificationInvocationStatus = invocation.Status
+		view.ClassificationRetryPending = invocation.ClassificationAutomaticRetryAt(dispatch, c.now()) > 0
 	}
 	if dispatch.TargetObjectType == "" || dispatch.TargetObjectID == "" {
 		return view, nil

@@ -86,6 +86,27 @@ func TestDingTalkPhotoWorkerTerminatesOnlyNonRetryableImageTaskFailure(t *testin
 	}
 }
 
+func TestDingTalkClassificationRecoveryKeepsPendingRouteOpen(t *testing.T) {
+	bundle := terminalImageTaskBundle()
+	bundle.Dispatch.RoutingDecision = k12usecase.InboundPhotoRoutePending
+	inbound := &inboundPhotoCoordinatorFake{bundle: bundle}
+	images := &terminalImageTaskFacade{
+		fakeK12ImageTaskFacade: &fakeK12ImageTaskFacade{},
+		view: k12usecase.ImageTaskView{
+			Dispatch:                       k12.ImageTaskDispatch{Status: k12.ImageTaskStatusFailed, RetrySafe: true, FailureKind: "classification_rate_limited"},
+			ClassificationInvocationStatus: k12.ImageTaskInvocationFailed,
+			ClassificationRetryPending:     true,
+		},
+	}
+	runtime := newK12DingtalkPhotoInboundRuntime(k12DingtalkPhotoInboundRuntimeConfig{
+		Inbound: inbound, ImageTasks: images, ReplyBatches: &finalReplyBatchFake{},
+	})
+	done, err := runtime.advanceImageTask(t.Context(), bundle)
+	if err != nil || done || inbound.terminalCalls != 0 {
+		t.Fatalf("pending route became terminal during domain recovery: done=%v calls=%d err=%v", done, inbound.terminalCalls, err)
+	}
+}
+
 func TestDingTalkPhotoWorkerDoesNotMisclassifyRetryOrReconciliationStates(t *testing.T) {
 	tests := []struct {
 		name string

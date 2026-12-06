@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
+	"time"
 
 	"github.com/hexagon-codes/toolkit/util/idgen"
 
@@ -634,7 +635,8 @@ func (s *Store) ListImageTaskDispatchesForRecovery(
 	rows, err := s.db.QueryContext(
 		ctx,
 		imageTaskDispatchSelect+
-			` WHERE agent_name=? AND status IN ('routing','routed')`+
+			` WHERE agent_name=? AND (status IN ('routing','routed') OR
+                (status='failed' AND failure_kind='classification_rate_limited' AND retry_safe=1))`+
 			imageTaskDeletedCreativeRecoveryFilter+` ORDER BY created_at,dispatch_id`,
 		strings.TrimSpace(agentName),
 	)
@@ -2171,6 +2173,27 @@ func (s *Store) FailImageTaskInvocation(
 	agentName, invocationID, failureKind string,
 	outcomeUnknown, retrySafe bool,
 ) error {
+	return s.failImageTaskInvocation(ctx, agentName, invocationID, failureKind, outcomeUnknown, retrySafe, nil)
+}
+
+// FailImageTaskClassificationRejection 将明确拒绝和其恢复时间随失败原子落盘。
+func (s *Store) FailImageTaskClassificationRejection(
+	ctx context.Context,
+	agentName, invocationID string,
+	rejection k12.ImageTaskProviderRejection,
+) error {
+	if rejection.Format != k12.ImageTaskProviderRejectionFormat || rejection.StatusCode != 429 || rejection.RetryAtMilli <= 0 {
+		return ErrImageTaskInvalidState
+	}
+	return s.failImageTaskInvocation(ctx, agentName, invocationID, "classification_rate_limited", false, true, &rejection)
+}
+
+func (s *Store) failImageTaskInvocation(
+	ctx context.Context,
+	agentName, invocationID, failureKind string,
+	outcomeUnknown, retrySafe bool,
+	rejection *k12.ImageTaskProviderRejection,
+) error {
 	failureKind = strings.TrimSpace(failureKind)
 	if failureKind == "" {
 		return fmt.Errorf("%w: failure_kind required", ErrImageTaskInvalidState)
@@ -2191,15 +2214,28 @@ func (s *Store) FailImageTaskInvocation(
 		invocation.Status != k12.ImageTaskInvocationPrepared {
 		return ErrImageTaskInvalidState
 	}
+	resultJSON, resultDigest := invocation.ResultJSON, invocation.ResultDigest
+	if rejection != nil {
+		if invocation.Operation != k12.ImageTaskOperationClassification || invocation.Status != k12.ImageTaskInvocationSent || resultJSON != "" {
+			return ErrImageTaskInvalidState
+		}
+		encoded, marshalErr := json.Marshal(rejection)
+		if marshalErr != nil {
+			return marshalErr
+		}
+		resultJSON = string(encoded)
+		sum := sha256.Sum256(encoded)
+		resultDigest = "sha256:" + hex.EncodeToString(sum[:])
+	}
 	status := k12.ImageTaskInvocationFailed
 	if outcomeUnknown {
 		status = k12.ImageTaskInvocationOutcomeUnknown
 	}
 	now := nowUnix()
 	res, err := tx.ExecContext(ctx, `UPDATE k12_image_task_invocations
-        SET status=?,error_kind=?,retry_safe=?,finished_at=?,updated_at=?
+        SET status=?,error_kind=?,retry_safe=?,finished_at=?,updated_at=?,result_json=?,result_digest=?
         WHERE agent_name=? AND invocation_id=? AND status IN ('prepared','sent')`,
-		status, failureKind, boolInt(retrySafe), now, now, agentName, invocationID)
+		status, failureKind, boolInt(retrySafe), now, now, resultJSON, resultDigest, agentName, invocationID)
 	if err != nil {
 		return err
 	}
@@ -2269,6 +2305,26 @@ func (s *Store) PrepareImageTaskRetry(
 	expectedVersion int,
 	newInvocationID string,
 ) (k12.ImageTaskDispatch, k12.ImageTaskInvocation, error) {
+	return s.prepareImageTaskRetry(ctx, agentName, dispatchID, expectedVersion, newInvocationID, false)
+}
+
+// PrepareImageTaskAutomaticClassificationRetry 保留接纳时的截止时间，且只消费一次明确拒绝。
+func (s *Store) PrepareImageTaskAutomaticClassificationRetry(
+	ctx context.Context,
+	agentName, dispatchID string,
+	expectedVersion int,
+	newInvocationID string,
+) (k12.ImageTaskDispatch, k12.ImageTaskInvocation, error) {
+	return s.prepareImageTaskRetry(ctx, agentName, dispatchID, expectedVersion, newInvocationID, true)
+}
+
+func (s *Store) prepareImageTaskRetry(
+	ctx context.Context,
+	agentName, dispatchID string,
+	expectedVersion int,
+	newInvocationID string,
+	automatic bool,
+) (k12.ImageTaskDispatch, k12.ImageTaskInvocation, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return k12.ImageTaskDispatch{}, k12.ImageTaskInvocation{}, err
@@ -2328,6 +2384,13 @@ func (s *Store) PrepareImageTaskRetry(
 	}
 	now := nowUnix()
 	freshDeadline := now + imageTaskAutomaticBudgetSeconds
+	if automatic {
+		retryAt := prior.ClassificationAutomaticRetryAt(dispatch, now)
+		if retryAt == 0 || retryAt > time.Now().UnixMilli() {
+			return dispatch, prior, ErrImageTaskInvalidState
+		}
+		freshDeadline = dispatch.AutomaticDeadlineAt
+	}
 	next := k12.ImageTaskInvocation{
 		InvocationID: strings.TrimSpace(newInvocationID), AgentName: agentName,
 		DispatchID: prior.DispatchID, IntakeID: prior.IntakeID, WorkRecordID: prior.WorkRecordID,
@@ -2362,13 +2425,21 @@ func (s *Store) PrepareImageTaskRetry(
 		return dispatch, next, err
 	}
 	if intake == nil {
-		_, err = tx.ExecContext(ctx, `UPDATE k12_image_task_dispatches
+		if automatic {
+			_, err = tx.ExecContext(ctx, `UPDATE k12_image_task_dispatches
+                SET status='routing',failure_kind='',retry_safe=0,version=version+1,updated_at=?,
+                    automatic_remaining_seconds=?
+                WHERE agent_name=? AND dispatch_id=? AND version=? AND status='failed'`,
+				now, freshDeadline-now, agentName, dispatchID, expectedVersion)
+		} else {
+			_, err = tx.ExecContext(ctx, `UPDATE k12_image_task_dispatches
             SET status='routing',failure_kind='',retry_safe=0,version=version+1,updated_at=?,
                 automatic_budget_seconds=?,automatic_started_at=?,
                 automatic_deadline_at=?,automatic_remaining_seconds=?
             WHERE agent_name=? AND dispatch_id=? AND version=? AND status='failed'`,
-			now, imageTaskAutomaticBudgetSeconds, now, freshDeadline,
-			imageTaskAutomaticBudgetSeconds, agentName, dispatchID, expectedVersion)
+				now, imageTaskAutomaticBudgetSeconds, now, freshDeadline,
+				imageTaskAutomaticBudgetSeconds, agentName, dispatchID, expectedVersion)
+		}
 		dispatch.Status = k12.ImageTaskStatusRouting
 	} else {
 		_, err = tx.ExecContext(ctx, `UPDATE k12_creative_work_intakes

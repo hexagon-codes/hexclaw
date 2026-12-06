@@ -231,6 +231,12 @@ func publicImageTask(view usecase.ImageTaskView) publicImageTaskDispatch {
 		AutomaticRemainingSeconds: dispatch.AutomaticRemainingSeconds,
 		OperationDeadlineAt:       view.ActiveInvocationDeadlineAt,
 	}
+	if view.ClassificationRetryPending {
+		out.Status = k12.ImageTaskStatusRouting
+		out.Retryable = false
+		out.Progress.State = string(k12.ImageTaskStatusRouting)
+		return out
+	}
 	if dispatch.TargetObjectType != "" && dispatch.TargetObjectID != "" {
 		out.Target = &imageTaskTargetDTO{
 			Type: dispatch.TargetObjectType,

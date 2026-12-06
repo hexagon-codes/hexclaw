@@ -467,6 +467,19 @@ func (r *k12DingtalkPhotoInboundRuntime) advance(
 	ctx context.Context,
 	bundle k12usecase.InboundPhotoBundle,
 ) (bool, error) {
+	if bundle.Dispatch.TerminalStatus == k12usecase.InboundPhotoTerminalFailed && bundle.Dispatch.TerminalStage == k12usecase.InboundPhotoTerminalStageImageTask {
+		if resumer, ok := r.inbound.(interface {
+			ResumeAfterClassificationRetry(context.Context, string, string, int64) (k12usecase.InboundPhotoBundle, bool, error)
+		}); ok {
+			resumed, changed, err := resumer.ResumeAfterClassificationRetry(ctx, bundle.Receipt.AgentName, bundle.Receipt.ReceiptID, bundle.Dispatch.Version)
+			if err != nil {
+				return false, err
+			}
+			if changed {
+				bundle = resumed
+			}
+		}
+	}
 	if bundle.Dispatch.TerminalStatus == k12usecase.InboundPhotoTerminalFailed {
 		if bundle.Dispatch.FailureKind == k12InboundPhotoCancelled {
 			return true, nil
@@ -588,6 +601,15 @@ func (r *k12DingtalkPhotoInboundRuntime) advanceImageTask(
 	if !homeworkCompleted && (view.ClassificationInvocationStatus == k12.ImageTaskInvocationOutcomeUnknown ||
 		view.Dispatch.OutcomeUnknown()) {
 		return r.waitWithStatusNotice(ctx, bundle, "outcome_unknown")
+	}
+	if view.ClassificationRetryPending {
+		r.imageTasks.StartAsync(bundle.Receipt.AgentName, bundle.Dispatch.ImageTaskID)
+		return false, nil
+	}
+	if view.Dispatch.Status == k12.ImageTaskStatusFailed && view.Dispatch.RetrySafe &&
+		view.ClassificationInvocationStatus == k12.ImageTaskInvocationFailed {
+		// 自动恢复资格由领域协调器决定。旧明确失败保留原收条以接续显式重试。
+		return r.waitWithStatusNotice(ctx, bundle, "failed")
 	}
 	if view.Dispatch.Status == k12.ImageTaskStatusFailed &&
 		!homeworkCompleted &&

@@ -35,6 +35,21 @@ func (c *InboundPhotoCoordinator) Resume(
 	)
 }
 
+// ResumeAfterClassificationRetry 仅在原任务已有新尝试时恢复对应入站的接续资格。
+func (c *InboundPhotoCoordinator) ResumeAfterClassificationRetry(
+	ctx context.Context, agentName, receiptID string, expectedVersion int64,
+) (InboundPhotoBundle, bool, error) {
+	if c == nil || c.repository == nil {
+		return InboundPhotoBundle{}, false, fmt.Errorf("inbound photo repository is unavailable")
+	}
+	if resumer, ok := c.repository.(interface {
+		ResumeInboundPhotoAfterClassificationRetry(context.Context, string, string, int64) (InboundPhotoBundle, bool, error)
+	}); ok {
+		return resumer.ResumeInboundPhotoAfterClassificationRetry(ctx, agentName, receiptID, expectedVersion)
+	}
+	return InboundPhotoBundle{}, false, nil
+}
+
 // AdmitPages 沿同一事务冻结同一条消息的原图，旧单图仓储仍可处理单图。
 func (c *InboundPhotoCoordinator) AdmitPages(ctx context.Context, inputs []InboundPhotoAdmission) ([]InboundPhotoBundle, bool, error) {
 	if len(inputs) == 1 {

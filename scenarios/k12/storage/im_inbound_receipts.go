@@ -753,7 +753,7 @@ func (s *Store) listRecoverableInboundPhotos(
 	if limit <= 0 || limit > 1000 {
 		return nil, fmt.Errorf("k12storage: inbound photo recovery limit is invalid")
 	}
-	query := inboundPhotoBundleSelect + ` WHERE d.terminal_status='' AND d.reply_status!='delivered'`
+	query := inboundPhotoBundleSelect + ` WHERE (d.terminal_status='' OR (` + inboundPhotoClassificationRetryReady + `)) AND d.reply_status!='delivered'`
 	args := []any{}
 	if afterDispatchID == nil {
 		query += ` ORDER BY d.updated_at,d.dispatch_id LIMIT ?`

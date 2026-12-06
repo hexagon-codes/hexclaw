@@ -9,6 +9,18 @@ import (
 	"github.com/hexagon-codes/hexclaw/scenarios/k12/usecase"
 )
 
+func TestPublicImageTaskKeepsAutomaticClassificationRecoveryNonTerminal(t *testing.T) {
+	view := usecase.ImageTaskView{
+		Dispatch:                   k12.ImageTaskDispatch{Status: k12.ImageTaskStatusFailed, RetrySafe: true, FailureKind: "classification_rate_limited"},
+		ClassificationRetryPending: true,
+	}
+	projected := publicImageTask(view)
+	if projected.Status != k12.ImageTaskStatusRouting || projected.Retryable || projected.FailureKind != nil ||
+		projected.Progress.State != "routing" || imageTaskProjectionTerminal(projected) {
+		t.Fatalf("automatic classification recovery exposed a terminal command: %+v", projected)
+	}
+}
+
 func TestPublicImageTaskProjectsAmbiguousReceiptsAsRecovering(t *testing.T) {
 	for _, view := range []usecase.ImageTaskView{
 		{
