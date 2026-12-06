@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	"github.com/hexagon-codes/hexclaw/internal/elementarymath"
 	"github.com/hexagon-codes/hexclaw/scenarios/k12"
 	k12storage "github.com/hexagon-codes/hexclaw/scenarios/k12/storage"
+	"github.com/hexagon-codes/hexclaw/skill"
 )
 
 const travelAnswerPolicyKey = "travel_quantity_policy"
@@ -28,19 +30,59 @@ func applyTravelAnswerPolicy(facts *k12.ProblemAssetFacts, policy string) {
 // gradingProblemAssetFacts 为可靠冻结的完整求解输入建立精确身份。
 // 子题须已实际合并清晰公共材料；图表依赖仍沿原求解链，不以相似片段复用答案。
 func gradingProblemAssetFacts(q RecognizedQuestion, req GradeRequest) (k12.ProblemAssetFacts, bool) {
-	completeParent := q.assessmentSource != nil && q.assessmentSource.parentComplete
-	if (q.ParentProblemID != "" && !completeParent) || q.ProblemKind == ProblemKindCompoundParent || q.parentSourceUnclear ||
-		q.ConfirmationRequired || q.ConfirmedVersion < 1 || q.InputDigest == "" || req.Subject != "数学" ||
-		strings.TrimSpace(req.Problem) == "" {
-		return k12.ProblemAssetFacts{}, false
+	facts, eligible := gradingProblemAssetBaseFacts(q, req)
+	if !eligible {
+		return facts, false
 	}
 	for _, marker := range []string{"如图", "下图", "上图", "图中", "图示", "表中", "下表", "上表", "![", "<img", "根据材料"} {
 		if strings.Contains(req.Problem, marker) {
 			return k12.ProblemAssetFacts{}, false
 		}
 	}
+	return facts, true
+}
+
+func gradingProblemAssetBaseFacts(q RecognizedQuestion, req GradeRequest) (k12.ProblemAssetFacts, bool) {
+	completeParent := q.assessmentSource != nil && q.assessmentSource.parentComplete
+	if (q.ParentProblemID != "" && !completeParent) || q.ProblemKind == ProblemKindCompoundParent || q.parentSourceUnclear ||
+		q.ConfirmationRequired || q.ConfirmedVersion < 1 || q.InputDigest == "" || req.Subject != "数学" ||
+		strings.TrimSpace(req.Problem) == "" {
+		return k12.ProblemAssetFacts{}, false
+	}
+	if q.PageAssetID != "" && elementarymath.IsNumericLabelSequence(req.Problem) {
+		// 图上数值标注缺少完整题意，不能作为跨图片可复用的独立题干。
+		return k12.ProblemAssetFacts{}, false
+	}
 	return k12.ProblemAssetFacts{Subject: req.Subject, Stem: req.Problem,
 		AnswerContext: map[string]string{"grade_term": req.Grade}}, true
+}
+
+// gradingImageProblemAssetFacts 只采用服务端从当前冻结目标构建的完整来源图片。
+// 对象身份保留真实像素，不用临时资产 ID 或图像相似度推断数学等价。
+func gradingImageProblemAssetFacts(ctx context.Context, q RecognizedQuestion, req GradeRequest) (k12.ProblemAssetFacts, bool) {
+	facts, eligible := gradingProblemAssetBaseFacts(q, req)
+	if !eligible || q.PageAssetID == "" || q.SourceRegion == nil || q.ImageSourceContext == nil ||
+		q.ImageSourceContext.SourceComparisonPolicy != k12.RecognitionImageSourceComparisonPolicyV3 {
+		return k12.ProblemAssetFacts{}, false
+	}
+	images := skill.InputImages(ctx)
+	if len(images) == 0 {
+		return k12.ProblemAssetFacts{}, false
+	}
+	for index, image := range images {
+		data, err := base64.StdEncoding.DecodeString(image.Data)
+		if err != nil || len(data) == 0 || image.MIME != "image/png" || image.URL != "" {
+			return k12.ProblemAssetFacts{}, false
+		}
+		digest := sha256.Sum256(data)
+		facts.Objects = append(facts.Objects, k12.ProblemAssetObject{
+			Role: fmt.Sprintf("solve-source-%d", index+1), Digest: "sha256:" + hex.EncodeToString(digest[:]),
+		})
+	}
+	facts.AnswerContext["image_source_policy"] = "frozen-pixels-v1"
+	facts.AnswerContext["source_comparison_policy"] = q.ImageSourceContext.SourceComparisonPolicy
+	facts.AnswerContext["current_instruction"] = skill.InputInstruction(ctx)
+	return facts, true
 }
 
 func executeDurableSolveOperation(ctx context.Context, o *GradingOrchestrator, deps Deps,
@@ -61,6 +103,15 @@ func executeDurableSolveSource(ctx context.Context, o *GradingOrchestrator, deps
 	job GradingJobView, q RecognizedQuestion, req GradeRequest,
 ) (SolveHomeworkResult, string, error) {
 	facts, eligible := gradingProblemAssetFacts(q, req)
+	if q.ImageSourceContext != nil && q.ImageSourceContext.SourceComparisonPolicy == k12.RecognitionImageSourceComparisonPolicyV3 {
+		var imageErr error
+		ctx, imageErr = o.withGradingSolveSourceImages(ctx, job, q)
+		if imageErr != nil {
+			return SolveHomeworkResult{}, "", imageErr
+		}
+		// 新图片合同不能在缺少真实来源时回退为文字身份。
+		facts, eligible = gradingImageProblemAssetFacts(ctx, q, req)
+	}
 	if eligible {
 		applyTravelAnswerPolicy(&facts, job.Fields.ModelSnapshot.QuantityAnswerPolicy)
 	}

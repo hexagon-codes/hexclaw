@@ -13,6 +13,7 @@ import (
 // withPhotoSolveSourceImages 只消费当前题及其冻结公共材料的来源像素，不继承其它请求图片。
 func (d Deps) withPhotoSolveSourceImages(ctx context.Context, owner string, q RecognizedQuestion) (context.Context, error) {
 	ctx = skill.WithInputImages(ctx, nil)
+	ctx = skill.WithInputInstruction(ctx, "")
 	if d.Records == nil || q.PageAssetID == "" || q.SourceRegion == nil || q.SourceWidth <= 0 || q.SourceHeight <= 0 {
 		return ctx, nil
 	}
@@ -71,6 +72,7 @@ func containsSolveSourceRegion(outer, inner k12.SourcePixelRegion) bool {
 
 func (o *GradingOrchestrator) withGradingSolveSourceImages(ctx context.Context, job GradingJobView, q RecognizedQuestion) (context.Context, error) {
 	ctx = skill.WithInputImages(ctx, nil)
+	ctx = skill.WithInputInstruction(ctx, "")
 	if job.Fields.SourceKind != "image_task" || q.PageAssetID == "" || q.SourceRegion == nil || q.SourceWidth <= 0 || q.SourceHeight <= 0 {
 		return ctx, nil
 	}
@@ -79,5 +81,24 @@ func (o *GradingOrchestrator) withGradingSolveSourceImages(ctx context.Context, 
 		return ctx, err
 	}
 	ctx = skill.WithRoutedAgent(ctx, job.Record.AgentName)
-	return o.deps.withPhotoSolveSourceImages(ctx, owner, q)
+	ctx, err = o.deps.withPhotoSolveSourceImages(ctx, owner, q)
+	if err != nil {
+		return ctx, err
+	}
+	if dispatchID, sourceErr := gradingFinalImageTaskDispatchID(job); sourceErr == nil {
+		dispatch, readErr := o.deps.Records.GetImageTaskDispatch(ctx, job.Record.AgentName, dispatchID)
+		if readErr != nil {
+			return ctx, readErr
+		}
+		if scope := dispatch.ClassificationRouteSnapshot.ImageScope; scope != nil && scope.SolveInstructionPolicy == k12.RecognitionCurrentSolveInstruction {
+			snapshot, snapshotErr := o.deps.Records.GetProblemAttemptSnapshot(ctx, job.Record.AgentName, job.Fields.SubmissionID)
+			if snapshotErr != nil {
+				return ctx, snapshotErr
+			}
+			if len(snapshot.Problems) == 1 && snapshot.Problems[0].ProblemID == q.ProblemID {
+				ctx = skill.WithInputInstruction(ctx, scope.MessageIntent)
+			}
+		}
+	}
+	return ctx, nil
 }

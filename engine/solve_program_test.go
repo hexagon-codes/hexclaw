@@ -20,6 +20,48 @@ type mathProgramTestSkill struct {
 	forgedOutput string
 }
 
+func TestImageNumericLabelsRequireSourceReasoning(t *testing.T) {
+	for _, tc := range []struct {
+		problem string
+		image   bool
+		program bool
+	}{
+		{"5", true, false}, {"5\n5", true, false}, {"1/2", true, false},
+		{"5+5", true, true}, {"5", false, true},
+	} {
+		runner := &mathProgramTestSkill{}
+		solve, calls := programTestSolve(t, runner)
+		ctx := t.Context()
+		if tc.image {
+			ctx = skill.WithInputImages(ctx, []skill.InputImage{{ID: "current-diagram", MIME: "image/png", Data: "aW1hZ2U="}})
+		}
+		_, _ = solve.Execute(ctx, map[string]any{"problem": tc.problem})
+		if tc.program {
+			if runner.calls != 1 || *calls != 0 {
+				t.Fatalf("complete arithmetic lost its fast path: %q image=%v", tc.problem, tc.image)
+			}
+		} else if runner.calls != 0 || *calls == 0 {
+			t.Fatalf("image labels became a standalone answer: %q program=%d models=%d", tc.problem, runner.calls, *calls)
+		}
+	}
+}
+
+func TestImageSolveUsesCurrentUserInstructionWithoutChangingSource(t *testing.T) {
+	const instruction = "求阴影部分面积，帮我详解清楚"
+	ctx := skill.WithInputImages(t.Context(), []skill.InputImage{{ID: "current", MIME: "image/png", Data: "aW1hZ2U="}})
+	ctx = skill.WithInputInstruction(ctx, instruction)
+	var captured []SubAgentSpec
+	solve := NewSolveSkill(func(_ context.Context, spec SubAgentSpec) (SubAgentResult, error) {
+		captured = append(captured, spec)
+		return SubAgentResult{}, errors.New("controlled provider boundary")
+	}, nil)
+	args := map[string]any{"problem": "5\n5"}
+	_, _ = solve.Execute(ctx, args)
+	if len(captured) == 0 || !strings.Contains(captured[0].Task, instruction) || args["problem"] != "5\n5" {
+		t.Fatal("the original source and current user goal were lost or conflated")
+	}
+}
+
 func TestSolveProgramOriginalUserProblemSurvivesTeachingInstructions(t *testing.T) {
 	original := "解方程：0.25x+0.5x=18"
 	ctx := withSolveUserProblem(t.Context(), &adapter.Message{Content: original})

@@ -9,9 +9,9 @@ import (
 	k12storage "github.com/hexagon-codes/hexclaw/scenarios/k12/storage"
 )
 
-var imageSolveActionPattern = regexp.MustCompile(`(?i)解题|解答|求解|\bsolve\b`)
+var imageSolveActionPattern = regexp.MustCompile(`(?i)解题|解答|求解|详解|讲解|讲清楚|\bsolve\b`)
 var imageGradeActionPattern = regexp.MustCompile(`(?i)批改|批阅|检查作业|\bgrade\b|\bmark\b`)
-var imageNegatedSolvePattern = regexp.MustCompile(`(?i)(不要|不用|无需|不必|别|do not|don't).{0,6}(解题|解答|求解|solve)`)
+var imageNegatedSolvePattern = regexp.MustCompile(`(?i)(不要|不用|无需|不需要|不必|别|do not|don't).{0,6}(解题|解答|求解|详解|讲解|讲清楚|solve)`)
 var imageNegatedGradePattern = regexp.MustCompile(`(?i)(不要|不用|无需|不必|别|do not|don't).{0,6}(批改|批阅|检查作业|grade|mark)`)
 
 // 只冻结明确动作；冲突或未提供动作时保留原图片分类，不从笔迹反推用户目的。

@@ -3,6 +3,7 @@ package usecase
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/hexagon-codes/hexclaw/egress"
@@ -15,12 +16,29 @@ type quantityCompletenessSolver struct {
 	required, complete bool
 	calls              int
 	answer             string
+	problem            string
+	goalOnly           bool
 }
 
-func (s *quantityCompletenessSolver) QuantityAnswerCompleteness(_, answer string) (bool, bool) {
+func (s *quantityCompletenessSolver) QuantityAnswerCompleteness(problem, answer string) (bool, bool) {
 	s.calls++
 	s.answer = answer
+	s.problem = problem
+	if s.goalOnly && !strings.Contains(problem, "面积") {
+		return false, false
+	}
 	return s.required, s.complete
+}
+
+func TestVisualQuantityCheckIncludesCurrentUserGoal(t *testing.T) {
+	ctx := k12.WithGradingModelSnapshot(t.Context(), k12.GradingModelSnapshot{Provider: "test", Model: "test", QuantityAnswerPolicy: k12.QuantityAnswerPolicySlotV1})
+	ctx = skill.WithInputImages(ctx, []skill.InputImage{{ID: "current"}})
+	ctx = skill.WithInputInstruction(ctx, "求阴影面积")
+	solver := &quantityCompletenessSolver{required: true, complete: false, goalOnly: true}
+	err := validateVisualQuantitySolveResult(ctx, Deps{Solver: solver}, GradeRequest{Subject: "数学", Problem: "5\n5"}, SolveHomeworkResult{Solution: "信息不足"})
+	if err == nil || solver.problem != "5\n5\n\n求阴影面积" {
+		t.Fatal("a missing numerical answer passed after the current user goal was discarded")
+	}
 }
 
 func TestVisualQuantityResultGuardKeepsLegacyAndOpenAnswers(t *testing.T) {

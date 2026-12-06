@@ -32,6 +32,9 @@ func validateVisualQuantitySolveResult(ctx context.Context, deps Deps, req Grade
 		answer, _, _ = strings.Cut(scope, "\n\n")
 	}
 	required, complete := checker.QuantityAnswerCompleteness(req.Problem, answer)
+	if instruction := skill.InputInstruction(ctx); !required && instruction != "" {
+		required, complete = checker.QuantityAnswerCompleteness(req.Problem+"\n\n"+instruction, answer)
+	}
 	if required && !complete {
 		return errors.Join(egress.ErrProviderResponseProcessed, ErrSolveFailed,
 			errors.New("the numerical answer required by the current quantity slot is incomplete"))

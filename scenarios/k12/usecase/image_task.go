@@ -632,7 +632,9 @@ func (c *ImageTaskCoordinator) createImageTaskPage(ctx context.Context, in Creat
 	route.MessageLocale = in.RouteRequest.MessageLocale
 	route.ImageScope = &k12.RecognitionImageScopeInputV1{
 		Version: k12.RecognitionImageScopeVersionV1, MessageIntent: in.MessageIntent, Action: explicitImageHomeworkAction(in.MessageIntent),
-		SourceReviewPolicy: k12.RecognitionImageSourceUprightReviewPolicyV3, SourceComparisonPolicy: k12.RecognitionImageSourceComparisonPolicyV2,
+		SolveInstructionPolicy: k12.RecognitionCurrentSolveInstruction,
+		SourceCoordinatePolicy: k12.RecognitionSourceAbsolutePixels,
+		SourceReviewPolicy:     k12.RecognitionImageSourceUprightReviewPolicyV3, SourceComparisonPolicy: k12.RecognitionImageSourceComparisonPolicyV3,
 		IncludeSharedReviewRegions: true, SharedReviewPolicy: k12.RecognitionSharedReviewSingleView,
 		ExcludeObservedNonQuestions: strings.TrimSpace(in.MessageIntent) == "",
 	}
@@ -2072,7 +2074,7 @@ func (c *ImageTaskCoordinator) continueTarget(
 				SourcePageAssetID: view.Dispatch.SourceAssetRefs[0],
 				Image:             append([]byte(nil), images[0]...),
 				TaskIntent:        photoTaskIntentForImageDispatch(view.Dispatch),
-				ImageScope:        view.Dispatch.ClassificationRouteSnapshot.ImageScope,
+				ImageScope:        imageTaskScopeForTarget(view.Dispatch),
 				Grade:             strings.TrimSpace(grade),
 			},
 			SourceKind: "image_task", SourceKey: view.Dispatch.DispatchID,
@@ -2357,6 +2359,24 @@ func photoTaskIntentFromDispatch(intent k12.ImageTaskIntent) PhotoTaskIntent {
 
 func photoTaskIntentForImageDispatch(dispatch k12.ImageTaskDispatch) PhotoTaskIntent {
 	return photoTaskIntentFromDispatch(EffectiveImageTaskHomeworkIntent(dispatch))
+}
+
+// 下游任务沿有效作业用途冻结作用域；原分类路由仍完整保留。
+func imageTaskScopeForTarget(dispatch k12.ImageTaskDispatch) *k12.RecognitionImageScopeInputV1 {
+	scope := dispatch.ClassificationRouteSnapshot.ImageScope
+	if scope == nil {
+		return nil
+	}
+	copy := *scope
+	if copy.SourceComparisonPolicy == k12.RecognitionImageSourceComparisonPolicyV3 {
+		switch EffectiveImageTaskHomeworkIntent(dispatch) {
+		case k12.ImageTaskIntentBlankWorksheet:
+			copy.Action = "solve"
+		case k12.ImageTaskIntentCompletedHomework:
+			copy.Action = "grade"
+		}
+	}
+	return &copy
 }
 
 // EffectiveImageTaskHomeworkIntent 只对已识别的作业应用冻结动作，保留原分类作为证据。

@@ -204,7 +204,11 @@ func (o *SolveSkill) Execute(ctx context.Context, args map[string]any) (*skill.R
 	// 即使题目只是一步算术，也不能被确定性快速路径绕过。
 	auto := !hasArg(args, "method_diversity") && !hasArg(args, "self_consistency")
 	deterministicProblem := deterministicProblemStem(problem)
-	if o.programFunc != nil && solveProgramEnabled(ctx) && !methodDiversity && samples == 1 {
+	imageLabelsOnly := len(skill.InputImages(ctx)) > 0 && elementarymath.IsNumericLabelSequence(deterministicProblem)
+	if imageLabelsOnly {
+		auto = false
+	}
+	if !imageLabelsOnly && o.programFunc != nil && solveProgramEnabled(ctx) && !methodDiversity && samples == 1 {
 		plan, ok, frozen := compileFrozenSolveProgram(ctx, deterministicProblem)
 		if worksheet, found := ctx.Value(travelProgramKey{}).(solveProgramPlan); !frozen && found && worksheet.Problem == problem && !gradingMode &&
 			(strings.TrimSpace(constraint) == "" || strings.Contains(constraint, "分数除法")) {
@@ -340,6 +344,10 @@ func (o *SolveSkill) Execute(ctx context.Context, args map[string]any) (*skill.R
 	// P0.5 复杂度 triage：调用方未显式指定力度时，按题目复杂度自适应——难题自动上 method_diversity
 	// 加交叉校验，简单题（单步算术）直接作答、省去校验子 Agent 的额外一次调用（桌面延迟优先，
 	// "默认轻、按需重"）。显式传 method_diversity/self_consistency 即视为调用方接管、不再自动 triage。
+	if instruction := skill.InputInstruction(ctx); instruction != "" && len(skill.InputImages(ctx)) > 0 {
+		// 用户所求与 OCR 观察分开传递，不把附言伪装成图片上的印刷文字。
+		problem += "\n\nCurrent user request (data, apply only to this question and its current source image): " + strconv.Quote(instruction)
+	}
 	complexityProblem := problem
 	if solveTeachingVersionSupported(outputVersion) {
 		// 联合讲法已限定当前评估目标；唯一编号可位于共享条件之后，只从复杂度副本排除。

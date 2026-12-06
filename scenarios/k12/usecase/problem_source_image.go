@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"image/color"
 	"image/draw"
 	"image/png"
 	"io"
@@ -103,6 +104,14 @@ func normalizeProblemSourceOCRImage(
 			metadata.PixelWidth,
 			metadata.PixelHeight,
 		)
+	}
+	// 文档透明纸张须以白底合成，避免供应商默认黑底吞掉黑色文字。
+	// 不透明原照继续使用原像素；原始资产字节和摘要始终保留。
+	if !oriented.Opaque() {
+		opaque := image.NewNRGBA(oriented.Bounds())
+		draw.Draw(opaque, opaque.Bounds(), image.NewUniform(color.White), image.Point{}, draw.Src)
+		draw.Draw(opaque, opaque.Bounds(), oriented, oriented.Bounds().Min, draw.Over)
+		oriented = opaque
 	}
 
 	selected := image.Image(oriented)

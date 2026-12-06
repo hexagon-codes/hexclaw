@@ -43,9 +43,13 @@ func TestPhotoSolveSourceImagesKeepSharedDiagramWithinFrozenScope(t *testing.T) 
 	}
 	before := cloneRecognizedQuestions([]RecognizedQuestion{q})[0]
 	ctx := skill.WithInputImages(skill.WithRoutedAgent(t.Context(), "mingming"), []skill.InputImage{{ID: "unrelated"}})
+	ctx = skill.WithInputInstruction(ctx, "an unrelated previous request")
 	ctx, err = d.withPhotoSolveSourceImages(ctx, "source-owner", q)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if skill.InputInstruction(ctx) != "" {
+		t.Fatal("previous request instruction leaked into the current image input")
 	}
 	images := skill.InputImages(ctx)
 	if len(images) != 2 {

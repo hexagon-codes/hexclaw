@@ -30,11 +30,37 @@ func TestImageScopeRuntimeSurvivesColdRestore(t *testing.T) {
 	}
 }
 
+func TestImageTargetScopeUsesResolvedIntentWithoutChangingLegacySnapshot(t *testing.T) {
+	for _, tc := range []struct {
+		policy, action string
+		intent         k12.ImageTaskIntent
+		want           string
+	}{
+		{k12.RecognitionImageSourceComparisonPolicyV3, "", k12.ImageTaskIntentBlankWorksheet, "solve"},
+		{k12.RecognitionImageSourceComparisonPolicyV3, "", k12.ImageTaskIntentCompletedHomework, "grade"},
+		{k12.RecognitionImageSourceComparisonPolicyV3, "solve", k12.ImageTaskIntentCompletedHomework, "solve"},
+		{k12.RecognitionImageSourceComparisonPolicyV2, "", k12.ImageTaskIntentBlankWorksheet, ""},
+	} {
+		dispatch := k12.ImageTaskDispatch{TaskIntent: tc.intent}
+		dispatch.ClassificationRouteSnapshot.ImageScope = &k12.RecognitionImageScopeInputV1{Version: k12.RecognitionImageScopeVersionV1, SourceComparisonPolicy: tc.policy, Action: tc.action, MessageIntent: "请完成填空并解释道理"}
+		got := imageTaskScopeForTarget(dispatch)
+		if got.Action != tc.want || got == dispatch.ClassificationRouteSnapshot.ImageScope || dispatch.ClassificationRouteSnapshot.ImageScope.Action != tc.action {
+			t.Fatal("target purpose was lost or original classification snapshot changed")
+		}
+		if tc.policy == k12.RecognitionImageSourceComparisonPolicyV3 && tc.action == "" && k12.RecognitionImageScopeInputIdentityV1(got) == k12.RecognitionImageScopeInputIdentityV1(dispatch.ClassificationRouteSnapshot.ImageScope) {
+			t.Fatal("resolved scope purpose is absent from target identity")
+		}
+	}
+}
+
 func TestImageScopeExplicitActionAndLegacyPolicy(t *testing.T) {
 	for _, tc := range []struct{ message, want string }{
 		{"请解答这张图片中的题目", "solve"}, {"只做第1、2题，帮我解题", "solve"},
 		{"不要解答，只批改", "grade"}, {"不要批改，只求解", "solve"},
 		{"这是作业", ""}, {"先批改再解题", ""},
+		{"这是一道小学六年级题，求阴影部分面积，帮我详解清楚", "solve"},
+		{"请讲解这道题", "solve"}, {"不需要详细讲解，只批改", "grade"},
+		{"求批改", "grade"}, {"先批改再详解", ""},
 	} {
 		if got := explicitImageHomeworkAction(tc.message); got != tc.want {
 			t.Fatalf("%q action=%q want=%q", tc.message, got, tc.want)

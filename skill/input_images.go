@@ -12,6 +12,17 @@ type InputImage struct {
 }
 
 type inputImagesKey struct{}
+type inputInstructionKey struct{}
+
+// WithInputInstruction 传递当前接纳任务的用户要求；空值清除历史继承。
+func WithInputInstruction(ctx context.Context, instruction string) context.Context {
+	return context.WithValue(ctx, inputInstructionKey{}, instruction)
+}
+
+func InputInstruction(ctx context.Context) string {
+	instruction, _ := ctx.Value(inputInstructionKey{}).(string)
+	return instruction
+}
 
 // WithInputImages 冻结本轮图片；空切片清除继承的其他回合输入。
 func WithInputImages(ctx context.Context, images []InputImage) context.Context {

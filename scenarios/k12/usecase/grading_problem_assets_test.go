@@ -14,6 +14,25 @@ import (
 	k12storage "github.com/hexagon-codes/hexclaw/scenarios/k12/storage"
 )
 
+func TestImageNumericLabelsCannotAdoptOrPublishTextOnlyAssets(t *testing.T) {
+	q := RecognizedQuestion{PageAssetID: "asset://test/geometry.png", ConfirmedVersion: 1, InputDigest: "image-label-input"}
+	for _, tc := range []struct {
+		problem  string
+		eligible bool
+	}{
+		{"5", false}, {"5\n5", false}, {"1/2", false}, {"5+5", true},
+	} {
+		_, eligible := gradingProblemAssetFacts(q, GradeRequest{Subject: "数学", Grade: "六年级上", Problem: tc.problem})
+		if eligible != tc.eligible {
+			t.Fatalf("image source %q asset eligibility=%v want=%v", tc.problem, eligible, tc.eligible)
+		}
+	}
+	q.PageAssetID = ""
+	if _, eligible := gradingProblemAssetFacts(q, GradeRequest{Subject: "数学", Problem: "5"}); !eligible {
+		t.Fatal("ordinary text-only asset semantics changed")
+	}
+}
+
 // 可控求解边界只提供确定性回执，验证复用编排，不冒充真实模型或数学质量验收。
 type assetReuseSolver struct {
 	calls int
