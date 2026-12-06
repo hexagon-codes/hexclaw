@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"path"
+	"regexp"
 	"strings"
 
 	"github.com/hexagon-codes/hexclaw/knowledge"
@@ -252,6 +253,9 @@ func exchangeQuestionText(q knowledge.SourceQuestion) string {
 	return strings.Join(parts, "\n")
 }
 
+// 两个已知量都写在题干里，且明确求同一组人数时，统计图只交代题目背景。
+var exchangePopulationShareQuestion = regexp.MustCompile(`^在一个总人数(?:为|是)\s*[0-9]+\s*人的统计图中[，,]\s*([^，,。；;！？!?\r\n]+?)\s*占\s*[0-9]+(?:\.[0-9]+)?\s*[%％][，,]\s*(?:则|那么|问)?\s*([^，,。；;！？!?\r\n]+?)\s*(?:共有|有)(?:几|多少)人[？?]?$`)
+
 func exchangeUnresolvedTextDependency(q hexbankQuestion) bool {
 	text := q.Stem + "\n" + strings.Join(q.SharedMaterial, "\n")
 	if len(q.ObjectIDs) == 0 {
@@ -262,7 +266,12 @@ func exchangeUnresolvedTextDependency(q hexbankQuestion) bool {
 			}
 		}
 		// “扇形统计图中”可以描述一种统计图或在题干中直接给出数据，单凭这个词组不能推断缺图。
-		if strings.Contains(strings.ReplaceAll(text, "扇形统计图中", ""), "图中") {
+		references := strings.ReplaceAll(text, "扇形统计图中", "")
+		groups := exchangePopulationShareQuestion.FindStringSubmatch(strings.TrimSpace(q.Stem))
+		if groups != nil && strings.Join(strings.Fields(groups[1]), "") == strings.Join(strings.Fields(groups[2]), "") {
+			references = strings.Replace(references, "统计图中", "统计图", 1)
+		}
+		if strings.Contains(references, "图中") {
 			return true
 		}
 	}

@@ -66,6 +66,12 @@ func TestHexbankDistinguishesPieChartDescriptionFromMissingChart(t *testing.T) {
 		{"根据扇形统计图中的颜色计算人数。", true},
 		{"右图是扇形统计图，足球人数是多少？", true},
 		{"这幅扇形统计图中，哪个扇形最大？", true},
+		{"在一个总人数为 200 人的统计图中，A 部分占 10%，则 A 部分有几人？", false},
+		{"在一个总人数是 120 人的统计图中，阅读组占 12.5％，那么阅读组共有多少人？", false},
+		{"在一个总人数为 200 人的统计图中，A 部分有几人？", true},
+		{"在一个总人数为 200 人的统计图中，A 部分占 10%，则 B 部分有几人？", true},
+		{"在一个总人数为 200 人的统计图中，A 部分占 10%，根据下图还可求出哪组人数？", true},
+		{"在一个总人数为 200 人的统计图中，A 部分占 10%，则 A 部分有几人？另求图中 B 部分人数。", true},
 	} {
 		t.Run(tc.stem, func(t *testing.T) {
 			if got := exchangeUnresolvedTextDependency(hexbankQuestion{Stem: tc.stem}); got != tc.missing {
