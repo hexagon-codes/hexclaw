@@ -414,7 +414,7 @@ func (d Deps) FinalizeTextSolve(ctx context.Context, run k12.TextSolveRun, solve
 	physicalCount := 0
 	for i := range calls {
 		call := &calls[i]
-		if call.Operation != k12.GradingItemOperationSolve && call.Operation != textSolveFinalizeOperation {
+		if call.Operation != k12.GradingItemOperationSolve && call.Operation != textSolveFinalizeOperation && call.Operation != k12.GradingItemOperationParentGuide {
 			physicalCount++
 		}
 		if call.Status != k12.ModelInvocationSucceeded {
@@ -454,7 +454,8 @@ func (d Deps) FinalizeTextSolve(ctx context.Context, run k12.TextSolveRun, solve
 		localVerified = capable.UsesGradingPhysicalCalls() && eligible && !adopted
 		programProof := localSolve != nil && physicalCount == 0
 		for _, call := range calls {
-			if call.ExecutionKind == k12.GradingExecutionProvider {
+			// 讲解是对已核验参考解的派生，不改变数学来源；其未知回执仍独立保留。
+			if call.ExecutionKind == k12.GradingExecutionProvider && call.Operation != k12.GradingItemOperationParentGuide {
 				localVerified = false
 			}
 			if call.ExecutionKind == k12.GradingExecutionLocalDeterministic && validTextSolveProgramReceipt(call, solved.Evidence) {
