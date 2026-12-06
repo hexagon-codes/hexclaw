@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"testing"
 
 	"github.com/hexagon-codes/hexagon"
@@ -19,7 +20,17 @@ func TestConfiguredRecognizingPolicyWireAndStageIsolation(t *testing.T) {
 		{provider: "provider-b", model: "model-vision-b"},
 	} {
 		t.Run(route.provider, func(t *testing.T) {
-			testConfiguredRecognizingPolicyWireAndStageIsolation(t, route.provider, route.model)
+			testConfiguredRecognizingPolicyWireAndStageIsolation(t, route.provider, route.model, &config.LLMReasoningControlSpec{
+				Dialect: config.LLMReasoningDialectEffort, On: "medium", Off: "none",
+			})
+		})
+	}
+	for _, control := range []*config.LLMReasoningControlSpec{
+		{Dialect: config.LLMReasoningDialectThinking, On: map[string]any{"type": "enabled"}, Off: map[string]any{"type": "disabled"}},
+		{Dialect: config.LLMReasoningDialectEnableThinking, On: true, Off: false},
+	} {
+		t.Run(control.Dialect, func(t *testing.T) {
+			testConfiguredRecognizingPolicyWireAndStageIsolation(t, "configured-provider", "configured-vision", control)
 		})
 	}
 	t.Run("empty configuration cannot invent a route", func(t *testing.T) {
@@ -31,7 +42,7 @@ func TestConfiguredRecognizingPolicyWireAndStageIsolation(t *testing.T) {
 	})
 }
 
-func testConfiguredRecognizingPolicyWireAndStageIsolation(t *testing.T, providerName, model string) {
+func testConfiguredRecognizingPolicyWireAndStageIsolation(t *testing.T, providerName, model string, control *config.LLMReasoningControlSpec) {
 	t.Helper()
 	var payloads []map[string]any
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -53,9 +64,7 @@ func testConfiguredRecognizingPolicyWireAndStageIsolation(t *testing.T, provider
 		ModelSpecs: []config.LLMProviderModelSpec{{
 			ID: model, Capabilities: []string{"text", "vision"},
 			ReasoningSupport: config.LLMReasoningSupportSupported,
-			ReasoningControl: &config.LLMReasoningControlSpec{
-				Dialect: config.LLMReasoningDialectEffort, On: "medium", Off: "none",
-			},
+			ReasoningControl: control,
 		}},
 	}
 	makeRouter := func(name string, cfg config.LLMProviderConfig) *llmrouter.Selector {
@@ -68,7 +77,11 @@ func testConfiguredRecognizingPolicyWireAndStageIsolation(t *testing.T, provider
 	if err != nil {
 		t.Fatal(err)
 	}
-	if snapshot.RecognizingRequestPolicy != k12.ConfiguredRecognizingRequestPolicy() {
+	wantPolicy := k12.ConfiguredRecognizingRequestPolicy()
+	if control.Dialect != config.LLMReasoningDialectEffort {
+		wantPolicy = k12.ConfiguredControlRecognizingRequestPolicy(config.ModelReasoningControlDigest(providerConfig, model))
+	}
+	if snapshot.RecognizingRequestPolicy != wantPolicy {
 		t.Fatalf("new route did not freeze verified policy: %+v", snapshot)
 	}
 	if snapshot.Provider != providerName || snapshot.Model != model || snapshot.ProviderInstanceID != "instance-"+providerName {
@@ -88,14 +101,17 @@ func testConfiguredRecognizingPolicyWireAndStageIsolation(t *testing.T, provider
 			}
 			wire := payloads[len(payloads)-1]
 			if stage == k12.GradingStageRecognizing || stage == k12.GradingStageLocating {
-				if wire["reasoning_effort"] != "none" {
+				if !reflect.DeepEqual(wire[control.Dialect], control.Off) {
 					t.Fatalf("wire policy missing: %v", wire)
 				}
-			} else if _, exists := wire["reasoning_effort"]; exists {
+			} else if _, exists := wire[control.Dialect]; exists {
 				t.Fatalf("unmarked stage inherited recognition policy: %v", wire)
 			}
 			if _, exists := wire["expected_reasoning_effort"]; exists {
 				t.Fatal("audit metadata leaked onto wire")
+			}
+			if _, exists := wire["expected_reasoning_control_digest"]; exists {
+				t.Fatal("control fingerprint leaked onto provider wire")
 			}
 		})
 	}

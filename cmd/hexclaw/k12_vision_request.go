@@ -65,7 +65,7 @@ func completeK12VisionRequest(
 	}
 	jsonOutput := k12.RecognitionLayoutInitialReadJSONOutputFromContext(ctx)
 	if policy, frozen := k12.GradingModelRequestPolicyFromContext(ctx); frozen &&
-		policy == k12.ConfiguredRecognizingRequestPolicy() && k12.RecognitionLayoutPlanV2Enabled(ctx) {
+		policy.UsesStructuredRecognitionOutput() && k12.RecognitionLayoutPlanV2Enabled(ctx) {
 		jsonOutput = true
 	}
 	if jsonOutput {

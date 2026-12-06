@@ -34457,6 +34457,9 @@ components:
       properties:
         policy_version:
           type: string
+        reasoning_control_digest:
+          type: string
+          description: Frozen configured reasoning-control digest for structured vision. Omitted for legacy policies.
         reasoning_effort:
           type: string
         stage:
@@ -36712,6 +36715,9 @@ components:
       properties:
         policy_version:
           type: string
+        reasoning_control_digest:
+          type: string
+          description: Frozen configured reasoning-control digest. Omitted for legacy policies.
         stage:
           type: string
         thinking:
@@ -40246,6 +40252,9 @@ components:
       properties:
         policy_version:
           type: string
+        reasoning_control_digest:
+          type: string
+          description: Frozen configured reasoning-control digest. Omitted for legacy policies.
         reasoning_effort:
           type: string
         stage:

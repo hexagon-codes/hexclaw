@@ -39,6 +39,8 @@ func resolveK12GradingModelSnapshot(
 	if support == config.LLMReasoningSupportSupported && control != nil &&
 		control.Dialect == config.LLMReasoningDialectEffort && control.Off == "none" {
 		snapshot.RecognizingRequestPolicy = k12.ConfiguredRecognizingRequestPolicy()
+	} else if support == config.LLMReasoningSupportSupported && control != nil && control.Dialect != config.LLMReasoningDialectEffort {
+		snapshot.RecognizingRequestPolicy = k12.ConfiguredControlRecognizingRequestPolicy(config.ModelReasoningControlDigest(providerConfig, snapshot.Model))
 	}
 	return k12.NormalizeGradingModelSnapshot(snapshot), nil
 }
@@ -181,7 +183,9 @@ func k12VisionRequestMetadata(
 		return nil, "", fmt.Errorf("K12 vision request policy is not approved")
 	}
 	metadata := map[string]any{"thinking": policy.Thinking}
-	if snapshot.RecognizingRequestPolicy.IsApprovedRecognizing() &&
+	if digest := snapshot.RecognizingRequestPolicy.ReasoningControlDigest; digest != "" {
+		metadata["expected_reasoning_control_digest"] = digest
+	} else if snapshot.RecognizingRequestPolicy.IsApprovedRecognizing() &&
 		snapshot.RecognizingRequestPolicy.PolicyVersion != k12.RecognizingRequestPolicyVersion {
 		metadata["expected_reasoning_effort"] = policy.ReasoningEffort
 	}

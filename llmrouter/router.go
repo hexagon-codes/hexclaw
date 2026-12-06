@@ -483,6 +483,11 @@ func (p *completionCapabilityProvider) applyReasoningCapability(req *llm.Complet
 	req.Metadata = metadata
 
 	support, control := config.ModelReasoningControl(p.providerConfig, p.requestModel(*req))
+	if expected, frozen := req.Metadata["expected_reasoning_control_digest"]; frozen {
+		if digest, ok := expected.(string); !ok || digest == "" || digest != config.ModelReasoningControlDigest(p.providerConfig, p.requestModel(*req)) {
+			return fmt.Errorf("provider %q model %q reasoning mapping differs from frozen request policy", p.providerName, p.requestModel(*req))
+		}
+	}
 	if expected, frozen := req.Metadata["expected_reasoning_effort"]; frozen {
 		if support != config.LLMReasoningSupportSupported || control == nil ||
 			control.Dialect != config.LLMReasoningDialectEffort || control.Off != expected {
