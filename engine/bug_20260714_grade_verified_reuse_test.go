@@ -265,3 +265,42 @@ func TestBUG20260714_ParseCorrectGradeDoesNotConsumeFollowingLabels(t *testing.T
 		t.Fatalf("empty grading labels crossed line boundaries: %+v", a)
 	}
 }
+
+func TestGradeVerifiedFinalMetricAnswer(t *testing.T) {
+	const generic = "一个正方形的边长是3/4分米，求它的周长。"
+	for _, tt := range []struct {
+		name, problem, answer, verdict string
+		wantCalls                      int
+	}{
+		{"wrong length", "一个正方形的边长是3/4分米，它的周长是多少分米？", "3厘米", "disagree", 0},
+		{"correct original unit", generic, "3分米", "agree", 0},
+		{"same length in different unit", generic, "30 cm", "agree", 0},
+		{"specific unit required", generic + "用分米作答。", "30厘米", "disagree", 0},
+		{"unit missing", generic, "3", "unverifiable", 1},
+		{"different dimensions", generic, "3平方厘米", "unverifiable", 1},
+		{"unknown unit", generic, "3尺", "unverifiable", 1},
+		{"student also showed a step", generic, "4×3/4=4\n答：30厘米", "disagree", 1},
+		{"problem requests a written method", generic + "请列式。", "3分米", "unverifiable", 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := 0
+			s := NewSolveSkill(func(_ context.Context, spec SubAgentSpec) (SubAgentResult, error) {
+				if spec.Agent != graderAgentName {
+					t.Fatalf("unexpected agent %q", spec.Agent)
+				}
+				calls++
+				return SubAgentResult{Output: "CORRECT: no\nFINAL_ANSWER_CORRECT: no\nWRONG_STEP:\nWRONG_STEP_SOURCE:\nMISCONCEPTION: 单位不同\nGUIDANCE: 核对单位"}, nil
+			}, NewSubAgentRegistry(""))
+			result, err := s.GradeVerifiedForSubject(t.Context(), "数学", tt.problem, "周长为边长的4倍。\n答案：3分米", tt.answer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := result.Metadata["grade_verdict"]; got != tt.verdict || calls != tt.wantCalls {
+				t.Fatalf("verdict=%q calls=%d, want %q and %d", got, calls, tt.verdict, tt.wantCalls)
+			}
+			if tt.wantCalls == 0 && result.Metadata["grade_wrong_step"] != "" {
+				t.Fatal("不得在只给终答时生成学生错步")
+			}
+		})
+	}
+}

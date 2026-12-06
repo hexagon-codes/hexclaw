@@ -215,6 +215,8 @@ func unwrapSimplestFractionRequest(problem string) (string, bool) {
 	return strings.TrimSpace(matches[1]), true
 }
 
+var arithmeticPercentLiteralRe = regexp.MustCompile(`(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)\s*[%％]`)
+
 func normalizeTrivialArithmetic(problem string) (expr, display string, ok bool) {
 	s := strings.TrimSpace(problem)
 	// 这一固定印刷指令只要求计算结果化简；原题仍保留，后续只解析完整算式。
@@ -253,6 +255,13 @@ func normalizeTrivialArithmetic(problem string) (expr, display string, ok bool) 
 	if s == "" {
 		return "", "", false
 	}
+	display = strings.NewReplacer("*", "×", "/", "÷", "％", "%").Replace(strings.Join(strings.Fields(s), ""))
+	if strings.ContainsAny(s, "%％") {
+		s = arithmeticPercentLiteralRe.ReplaceAllStringFunc(s, func(literal string) string {
+			number := strings.TrimSpace(strings.TrimRight(literal, "%％"))
+			return "(" + number + "/100)"
+		})
+	}
 	hasDigit := false
 	for _, r := range s {
 		switch {
@@ -272,7 +281,6 @@ func normalizeTrivialArithmetic(problem string) (expr, display string, ok bool) 
 		}
 		return r
 	}, s)
-	display = strings.NewReplacer("*", "×", "/", "÷").Replace(expr)
 	return expr, display, true
 }
 
@@ -488,6 +496,9 @@ func trivialArithmeticAllowedByConstraint(problem, constraint string) bool {
 		return true
 	}
 	p := strings.TrimSpace(problem)
+	if strings.ContainsAny(p, "%％") && !strings.Contains(c, "百分数") && !strings.Contains(c, "百分率") {
+		return false
+	}
 	if strings.Contains(p, ".") && !strings.Contains(c, "小数") && !strings.Contains(c, "四则运算") {
 		return false
 	}

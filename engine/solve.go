@@ -617,6 +617,9 @@ func (o *SolveSkill) GradeVerifiedForSubject(ctx context.Context, subject, probl
 		verified, verifiedOK := parseAnswerQuantity(groundTruth)
 		// 单位是应用题答案的一部分；verifiedSolution 缺单位、单位冲突或数值冲突时都不走快路。
 		if verifiedOK && quantitiesEqual(verified, expected) {
+			if assess, comparable := verifiedFinalMetricGrade(problem, studentAnswer, groundTruth); comparable {
+				return deterministicGradeResult(studentAnswer, groundTruth, "grading_deterministic_metric", assess), nil
+			}
 			comparisonAnswer := normalizeArithmeticAnswerMarkup(studentAnswer)
 			if student, studentOK := parseAnswerQuantity(comparisonAnswer); studentOK {
 				finalAnswerCorrect := quantitiesEqual(student, expected)
@@ -642,6 +645,10 @@ func (o *SolveSkill) GradeVerifiedForSubject(ctx context.Context, subject, probl
 					return deterministicGradeResult(studentAnswer, groundTruthWithUnit, "grading_deterministic_elementary_word", assess), nil
 				}
 			}
+		}
+	} else if !ok {
+		if assess, comparable := verifiedFinalMetricGrade(problem, studentAnswer, groundTruth); comparable {
+			return deterministicGradeResult(studentAnswer, groundTruth, "grading_deterministic_metric", assess), nil
 		}
 	}
 
