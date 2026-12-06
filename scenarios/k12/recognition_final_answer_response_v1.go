@@ -54,8 +54,22 @@ func ParseRecognitionFinalAnswerResponseV1(raw string, region SourcePixelRegion)
 	switch kind {
 	case "question":
 		recognition, err := recognitionFinalAnswerObjectV1(item["recognition"], []string{"question", "subject", "answer_state", "student_answer", "recognition_confidence", "ocr_signals", "answer_bbox"})
-		if err != nil || json.Unmarshal(recognition["question"], &out.QuestionRawTranscription) != nil || strings.TrimSpace(out.QuestionRawTranscription) == "" {
+		var question *string
+		if err != nil || json.Unmarshal(recognition["question"], &question) != nil || question == nil {
 			return fail()
+		}
+		out.QuestionRawTranscription = *question
+		if strings.TrimSpace(out.QuestionRawTranscription) == "" {
+			var state string
+			var answer *string
+			// 一个明确看不到目标的裁片是负面来源观察，不是可采用的空白题或整页协议错误。
+			if *ownership || *complete || *questionComplete ||
+				!bytes.Equal(bytes.TrimSpace(envelope["final_answer"]), []byte("null")) ||
+				json.Unmarshal(recognition["answer_state"], &state) != nil || state != "blank" ||
+				json.Unmarshal(recognition["student_answer"], &answer) != nil || answer == nil || strings.TrimSpace(*answer) != "" ||
+				!bytes.Equal(bytes.TrimSpace(recognition["answer_bbox"]), []byte("null")) {
+				return fail()
+			}
 		}
 		out.Evidence, err = ParseRecognitionFinalAnswerEvidenceV1(envelope["final_answer"], region)
 		if err != nil {

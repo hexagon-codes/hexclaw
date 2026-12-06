@@ -54,3 +54,23 @@ func TestRecognitionFinalAnswerResponseV1RetainsNonQuestionDisposition(t *testin
 		t.Fatal("non-question fabricated a final answer")
 	}
 }
+
+func TestRecognitionFinalAnswerResponseAcceptsOnlyExplicitMissingTarget(t *testing.T) {
+	raw := `{"verification":{"question_complete_and_legible":false,"target_ownership_confirmed":false,"active_answer_complete":false},"final_answer":null,"items":[{"target_id":"t1","kind":"question","recognition":{"question":"","subject":"数学","answer_state":"blank","student_answer":"","recognition_confidence":0.0,"ocr_signals":["Crop does not show the selected print."],"answer_bbox":null}}]}`
+	region := SourcePixelRegion{Width: 900, Height: 900}
+	result, err := ParseRecognitionFinalAnswerResponseV1(raw, region)
+	if err != nil || result.Evidence != nil || result.TargetOwnershipConfirmed || result.QuestionRawTranscription != "" {
+		t.Fatalf("missing target was treated as adopted evidence or a bad envelope: %+v %v", result, err)
+	}
+	for _, invalid := range []string{
+		strings.Replace(raw, `"question_complete_and_legible":false`, `"question_complete_and_legible":true`, 1),
+		strings.Replace(raw, `"target_ownership_confirmed":false`, `"target_ownership_confirmed":true`, 1),
+		strings.Replace(raw, `"question":""`, `"question":null`, 1),
+		strings.Replace(raw, `"student_answer":""`, `"student_answer":"24"`, 1),
+		strings.Replace(raw, `"final_answer":null`, `"final_answer":{"raw_transcription":"24"}`, 1),
+	} {
+		if _, err := ParseRecognitionFinalAnswerResponseV1(invalid, region); !errors.Is(err, ErrRecognitionProtocolInvalid) {
+			t.Fatalf("inconsistent missing target response accepted: %v", err)
+		}
+	}
+}
