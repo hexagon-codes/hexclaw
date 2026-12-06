@@ -52,6 +52,21 @@ func TestSolveTrivialArithmeticRejectsNonArithmetic(t *testing.T) {
 	}
 }
 
+func TestArithmeticPreservesWhitespaceSeparatedNumbers(t *testing.T) {
+	for _, separator := range []string{"\n", "\r\n", "\t", "\u00a0", "\u2003", "\u2028", "\u2029", "\u0085"} {
+		problem := "5" + separator + "5"
+		if _, _, ok := solveTrivialArithmetic(problem); ok || ArithmeticTranscriptionConsistent(problem, "55") {
+			t.Fatalf("separate labels %q became one number", problem)
+		}
+	}
+	for _, problem := range []string{"5+\n5", "5+\u20035"} {
+		_, answer, ok := solveTrivialArithmetic(problem)
+		if !ok || answer != "10" {
+			t.Fatalf("operator-separated arithmetic %q changed: %q %v", problem, answer, ok)
+		}
+	}
+}
+
 func TestTrivialArithmeticRespectsCurriculumConstraint(t *testing.T) {
 	if trivialArithmeticAllowedByConstraint("4.5×2=", "整数加法") {
 		t.Fatal("约束未允许小数/乘法时不得绕过学段校验")

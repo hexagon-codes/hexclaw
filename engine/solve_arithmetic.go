@@ -34,7 +34,7 @@ var positiveIntegerRatioAnswerRe = regexp.MustCompile(`^([0-9]+)[ \t]*[:：∶][
 // 识别模型常见的“计算：表达式=”输出；问号是可选的，不能因缺少问号而把确定性算式
 // 降级到模型 solver/verifier 链。等号右侧仍必须为空，后续字符白名单继续 fail-closed。
 var standaloneArithmeticRequestRe = regexp.MustCompile(`^计算：[ \t]*([0-9.+*/() \t-]+?)[ \t]*(?:。|=[ \t]*\??)$`)
-var separatedArithmeticNumberRe = regexp.MustCompile(`[0-9.][ \t]+[0-9.]`)
+var separatedArithmeticNumberRe = regexp.MustCompile(`[0-9.][[:space:]\p{Z}\x{0085}]+[0-9.]`)
 
 // ArithmeticTranscriptionConsistent 仅为原图复核分流提供算术一致性证据，不确认原图内容
 // 或生成批改结论；无法完整复算、最终答案不同或任一步不成立时均需另行复核。
