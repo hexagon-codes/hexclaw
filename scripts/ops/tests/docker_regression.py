@@ -218,6 +218,43 @@ print(json.dumps({'receipts':db.execute('SELECT id,state FROM receipts ORDER BY 
         self.assertEqual(original, self.container()['Id'])
         self.assertTrue(wait_for(self.ready))
 
+    def test_snapshot_rejects_changed_volume_during_verification(self):
+        self.start()
+        original = self.container()['Id']
+        boundary = self.project / 'boundary'
+        boundary.mkdir()
+        docker = boundary / 'docker'
+        real_docker = shutil.which('docker')
+        self.assertIsNotNone(real_docker)
+        marker = boundary / 'captured'
+        # 在原卷复制之后、校验读取之前改变隔离卷中的真实文件。
+        mutation = ['run', '--rm', '--network', 'none', '-v', self.volume + ':/data',
+                    '--entrypoint', 'python3', self.images['old']['id'], '-c',
+                    "from pathlib import Path; Path('/data/.hexclaw/objects/original.txt').write_text('changed after capture')"]
+        docker.write_text('#!/usr/bin/env python3\n'
+                          'import os, pathlib, subprocess, sys\n'
+                          f'docker = {real_docker!r}\n'
+                          f'marker = pathlib.Path({str(marker)!r})\n'
+                          'args = sys.argv[1:]\n'
+                          "if args[:1] == ['run'] and args[-3:] == ['-cf', '-', '.']:\n"
+                          '    if marker.exists():\n'
+                          f'        subprocess.run([docker, *{mutation!r}], check=True)\n'
+                          '    else:\n'
+                          '        marker.touch()\n'
+                          'os.execv(docker, [docker, *args])\n')
+        docker.chmod(0o755)
+        env = dict(os.environ, PATH=str(boundary) + os.pathsep + os.environ['PATH'])
+        result = command(*self.backup_command(), env=env, check=False)
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn(b'The data volume changed during snapshot capture', result.stderr)
+        backups = self.project / 'backups'
+        report = json.loads(next(backups.glob('*.json')).read_text())
+        self.assertFalse(report['local_complete'])
+        self.assertTrue(report['service_restored'])
+        self.assertFalse(list(backups.glob('*.tar')))
+        self.assertEqual(original, self.container()['Id'])
+        self.assertTrue(wait_for(self.ready))
+
     def test_remote_failure_does_not_claim_replication(self):
         self.start()
         boundary = self.project / 'boundary'

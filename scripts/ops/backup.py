@@ -5,11 +5,13 @@ import argparse
 import contextlib
 import datetime
 import fcntl
+import gzip
 import hashlib
 import json
 import os
 from pathlib import Path
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -46,10 +48,14 @@ def docker_json(*args):
 
 
 def sha256(path):
-    digest = hashlib.sha256()
     with path.open("rb") as source:
-        for chunk in iter(lambda: source.read(1024 * 1024), b""):
-            digest.update(chunk)
+        return sha256_stream(source)
+
+
+def sha256_stream(source):
+    digest = hashlib.sha256()
+    for chunk in iter(lambda: source.read(1024 * 1024), b""):
+        digest.update(chunk)
     return digest.hexdigest()
 
 
@@ -130,6 +136,25 @@ def upload_snapshot(snapshot, digest, host, directory):
         raise OperationError("Remote backup digest does not match")
 
 
+def capture_data_volume(container_id, image, staged):
+    # 停机期间只复制和校验，不对原卷执行长时间的压缩归档。
+    command = ["docker", "run", "--rm", "--network", "none", "--volumes-from", container_id + ":ro",
+               "--entrypoint", "tar", image, "-C", "/data", "-cf", "-", "."]
+    try:
+        with staged.open("wb") as output:
+            run(command, stdout=output)
+    except OperationError as error:
+        raise OperationError("Could not copy the stopped data volume") from error
+
+    # 第二遍核对文件内容、元数据及目录成员。保留原 tar 错误语义，变化时拒绝签收备份。
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as verify:
+        source_digest = sha256_stream(verify.stdout)
+        if verify.wait():
+            raise OperationError("Could not verify the stopped data volume")
+    if source_digest != sha256(staged):
+        raise OperationError("The data volume changed during snapshot capture")
+
+
 def backup(args, *, lock_held=False, emit_report=True):
     args.project_dir = args.project_dir.resolve()
     args.output = args.output.resolve()
@@ -158,6 +183,7 @@ def backup(args, *, lock_held=False, emit_report=True):
             paths = deployment_paths(args, container, gateways)
             with tempfile.TemporaryDirectory(prefix=snapshot_id + "-", dir=args.output) as temporary:
                 work = Path(temporary)
+                staged_home = work / "home.tar"
                 home = work / "home.tar.gz"
                 stopped = False
                 try:
@@ -169,9 +195,7 @@ def backup(args, *, lock_held=False, emit_report=True):
                     state = docker_json("inspect", ids[0])[0]["State"]
                     if state["Running"]:
                         raise OperationError("HexClaw is still writing; no snapshot was taken")
-                    with home.open("wb") as output:
-                        run(["docker", "run", "--rm", "--network", "none", "--volumes-from", ids[0] + ":ro",
-                             "--entrypoint", "tar", image, "-C", "/data", "-czf", "-", "."], stdout=output)
+                    capture_data_volume(ids[0], image, staged_home)
                     with tarfile.open(work / "deployment.tar.gz", "w:gz") as archive:
                         for index, path in enumerate(paths):
                             archive.add(path, arcname=f"files/{index}/{path.name}")
@@ -187,7 +211,10 @@ def backup(args, *, lock_held=False, emit_report=True):
                     report["service_restored"] = True
                     report["original_service_running"] = was_running
                     write_json(report_path, report)
-                # 停机区间仅包含复制；哈希和归档整理在原服务恢复后完成。
+                # 压缩经过校验的临时副本，保持恢复入口使用的归档成员不变。
+                with staged_home.open("rb") as source, gzip.open(home, "wb", compresslevel=6) as output:
+                    shutil.copyfileobj(source, output, 1024 * 1024)
+                staged_home.unlink()
                 with tarfile.open(home, "r:gz") as archive:
                     for _ in archive:
                         pass
