@@ -565,11 +565,14 @@ func TestGradingOrchestratorShutdownTracksRecoveryAndRejectsPostSealScan(t *test
 		recoveryDone <- recoverErr
 	}()
 	deadline := time.Now().Add(time.Second)
+	var recoveryIdle <-chan struct{}
 	for {
 		o.mu.Lock()
-		workers := o.workerCount
+		if o.workerCount == 1 {
+			recoveryIdle = o.workerIdle
+		}
 		o.mu.Unlock()
-		if workers == 1 {
+		if recoveryIdle != nil {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -584,12 +587,18 @@ func TestGradingOrchestratorShutdownTracksRecoveryAndRejectsPostSealScan(t *test
 		t.Fatalf("shutdown recovery scan: %v", err)
 	}
 	select {
+	case <-recoveryIdle:
+	default:
+		t.Fatal("Shutdown returned with an active recovery worker")
+	}
+	// 恢复方法退出后，调用方 goroutine 才转发返回值，两者的调度顺序独立。
+	select {
 	case err := <-recoveryDone:
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("recovery cancellation error=%v", err)
 		}
-	default:
-		t.Fatal("Shutdown returned before recovery exited")
+	case <-shutdownCtx.Done():
+		t.Fatal("Timed out waiting for recovery cancellation result")
 	}
 	if _, err := o.RecoverGradingJobs(context.Background(), []string{"mingming"}); !errors.Is(err, ErrGradingOrchestratorShutdown) {
 		t.Fatalf("post-seal recovery error=%v, want ErrGradingOrchestratorShutdown", err)
