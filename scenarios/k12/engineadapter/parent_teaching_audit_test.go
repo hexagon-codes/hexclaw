@@ -63,6 +63,9 @@ func TestParentTeachingGuideAuditPreservesCandidateAndSubstantiveVerdict(t *test
 			a := NewSolveAdapter(nil)
 			a.SetParentTeachingGuideAudit(func(_ context.Context, subject, prompt, gradeName string) (string, error) {
 				calls++
+				if !strings.Contains(prompt, "An omitted block purpose is equivalent to an empty string") {
+					t.Fatal("the auditor must understand omitted optional block metadata")
+				}
 				if subject != fixture.Subject || gradeName != fixture.Grade {
 					t.Fatalf("audit changed subject or curriculum: %q/%q", subject, gradeName)
 				}

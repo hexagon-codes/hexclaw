@@ -127,13 +127,16 @@ Frozen teaching contract:
 }
 
 func withVersionedParentGuideGeneration(spec SubAgentSpec, version, contract string) SubAgentSpec {
-	spec = withParentGuideGeneration(spec, contract)
-	if version == solveWithTeachingReportV2 {
-		spec.generationVersion = version
-		spec.Task = strings.ReplaceAll(spec.Task, solveWithParentGuideV1, version)
-		spec.Task = strings.Replace(spec.Task, `"checking_method":"..."}}.`, `"checking_method":"...","report_content":{"version":"teaching-report-content-v1","items":[{"problem_id":"current","short_title":"...","answers":[{"id":"a1","text":"..."}],"steps":[]}],"sections":[{"id":"s1","title":"...","problem_ids":["current"],"blocks":[{"id":"b1","problem_ids":["current"],"text":"..."}],"diagram_ids":[],"method_notes":[]}]}}}.`, 1)
-		spec.Task += "\nThe parent_guide also requires report_content, with the exact structure in the frozen contract. It belongs to this candidate and must be audited with the original solution. Do not execute another solve or claim verification."
+	if version != solveWithTeachingReportV2 {
+		return withParentGuideGeneration(spec, contract)
 	}
+	// 只替换模板里的要求，保留题目原文和冻结的学科合同。
+	prompt := withParentGuideGeneration(SubAgentSpec{}, "").Task
+	prompt = strings.ReplaceAll(prompt, solveWithParentGuideV1, version)
+	prompt = strings.Replace(prompt, "Keep the full mathematical solution in solution.", "Keep the complete solution and subject-specific reasoning in solution. For mathematics, include every necessary calculation and justification. For reading and writing, support interpretations with textual evidence.", 1)
+	prompt = strings.Replace(prompt, `"checking_method":"..."}}.`, `"checking_method":"...","report_content":{"version":"teaching-report-content-v1","items":[{"problem_id":"current","short_title":"...","answers":[{"id":"a1","text":"..."}],"steps":[]}],"sections":[{"id":"s1","title":"...","problem_ids":["current"],"blocks":[{"id":"b1","problem_ids":["current"],"text":"..."}],"diagram_ids":[],"method_notes":[]}]}}}.`, 1)
+	spec.generationVersion = version
+	spec.Task += prompt + contract + "\nThe parent_guide also requires report_content, with the exact structure in the frozen contract. It belongs to this candidate and must be audited with the original solution. Do not execute another solve or claim verification."
 	return spec
 }
 
@@ -198,7 +201,9 @@ const parentGuideAuditContract = ParentGuideAuditContract
 // TeachingReportGuideAuditInstructions 扩展审核字段，保留旧版七字段合同的原文与行为。
 func TeachingReportGuideAuditInstructions() string {
 	contract := strings.Replace(ParentGuideAuditContract, "Check all seven fields:", "Check all eight fields, including report_content, and these existing fields:", 1)
-	return strings.Replace(contract, "with exactly one entry for each of the seven fields.", "with exactly one entry for each of the eight fields, including report_content.", 1)
+	contract = strings.Replace(contract, "with exactly one entry for each of the seven fields.", "with exactly one entry for each of the eight fields, including report_content.", 1)
+	// 普通块的空用途随 JSON 序列化省略，示例中的空串并非必填内容。
+	return contract + "\nAn omitted block purpose is equivalent to an empty string for ordinary text, formula and table blocks in report_content. Do not reject either representation. Only text may carry a non-empty purpose (supplement or pitfall). Check the actual content and required answers independently."
 }
 
 func hasReportContentGuideAudit(candidates []guideAuditCandidate) bool {
@@ -282,7 +287,18 @@ func withParentGuideVerification(spec SubAgentSpec, candidates []guideAuditCandi
 
 // 仅在全部预期来源及审核字段都已收到时，在读取副本补最外层数组结束符。
 func parentGuideAuditsForCandidates(output string, candidates []guideAuditCandidate) []parentGuideAudit {
-	return readParentGuideAudits(output, candidates, false)
+	if !hasReportContentGuideAudit(candidates) {
+		return readParentGuideAudits(output, candidates, false)
+	}
+	// 数值验算的语法修复会在审核行后附加一份原始回包。只允许宿主的这一条 JSON 字符串记录。
+	if before, record, ok := strings.Cut(output, verificationRepairSourcePrefix); ok {
+		var original string
+		if !strings.Contains(before, "\nVERIFIER_RESPONSE_JSON: ") || json.Unmarshal([]byte(record), &original) != nil || original == "" {
+			return nil
+		}
+		output = before
+	}
+	return strictFinalGuideAudits(output, candidates)
 }
 
 func strictFinalGuideAudits(output string, candidates []guideAuditCandidate) []parentGuideAudit {

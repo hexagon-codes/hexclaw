@@ -22,6 +22,10 @@ func TestTeachingReportRecoversOnlyCompleteSourceBoundAuditArray(t *testing.T) {
 		return "PARENT_GUIDE_AUDITS: " + strings.TrimSuffix(string(raw), "]")
 	}
 	complete := line(audit(second, false), audit(first, true))
+	single := line(audit(first, true)) + "]"
+	rejected := line(audit(first, false)) + "]"
+	prefix := "VERDICT: UNVERIFIABLE\nPROCESS: VALID\nCOMPUTED: N/A\n说明：已复核原文。\n"
+	repaired := "VERDICT: AGREE\nPROCESS: VALID\nCOMPUTED: 42张\n说明：已验算。\nVERIFIER_RESPONSE_JSON: \"corrected\"\n" + single + "\nVERIFIER_REPAIR_SOURCE_JSON: \"original\""
 	want := []string{first, second}
 	missing := audit(second, true)
 	missing["fields"] = missing["fields"].([]map[string]any)[:7]
@@ -30,6 +34,14 @@ func TestTeachingReportRecoversOnlyCompleteSourceBoundAuditArray(t *testing.T) {
 		name, input, digest, want string
 		sources                   []string
 	}{
+		{"single with verification text", prefix + single, first, "VALID", []string{first}},
+		{"verification with syntax repair record", repaired, first, "VALID", []string{first}},
+		{"another audit after repair record", repaired + "\n" + rejected, first, "NOT_PROVIDED", []string{first}},
+		{"single negative", rejected, first, "INVALID", []string{first}},
+		{"single conflicting decision", strings.Replace(single, `"valid":true`, `"valid":false,"valid":true`, 1), first, "NOT_PROVIDED", []string{first}},
+		{"single extra source", complete + "]", first, "NOT_PROVIDED", []string{first}},
+		{"two conflicting audit lines", prefix + single + "\n" + rejected, first, "NOT_PROVIDED", []string{first}},
+		{"duplicate multi-source audit lines", complete + "]\n" + complete + "]", first, "NOT_PROVIDED", want},
 		{"complete without closing bracket", complete, first, "VALID", want},
 		{"complete JSON", complete + "]", first, "VALID", want},
 		{"negative stays negative", complete, second, "INVALID", want},
@@ -49,6 +61,27 @@ func TestTeachingReportRecoversOnlyCompleteSourceBoundAuditArray(t *testing.T) {
 				t.Fatalf("verdict=%s want=%s", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestTeachingReportProgramRejectsConflictingAuditBeforeProjection(t *testing.T) {
+	const solution = "6×7=42张。\n答案：42张"
+	audit := jointGuideAudit(solution, "IN_SCOPE")
+	audit["fields"] = append(audit["fields"].([]map[string]any), map[string]any{"field": "report_content", "valid": true, "reason": "数量和单位一致"})
+	raw, err := json.Marshal([]map[string]any{audit})
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := &verificationInput{Solution: solution, Candidate: "42张", ParentGuides: []guideAuditCandidate{{
+		SourceDigest: jointGuideDigest(solution), RequiredFields: append(append([]string(nil), parentGuideFields[:]...), "report_content"),
+	}}}
+	program := `{"program":"print('COMPUTED: 42张')","scope":"IN_SCOPE","checks":[{"step":"6×7","valid":true,"reason":"七盒共四十二张"}],"parent_guide_audits":`
+	if _, err := parseVerificationProgram(program+string(raw)+"}", input); err != nil {
+		t.Fatalf("valid program rejected: %v", err)
+	}
+	conflict := strings.Replace(string(raw), `"valid":true`, `"valid":false,"valid":true`, 1)
+	if _, err := parseVerificationProgram(program+conflict+"}", input); err == nil {
+		t.Fatal("program projection erased the rejected guide field")
 	}
 }
 

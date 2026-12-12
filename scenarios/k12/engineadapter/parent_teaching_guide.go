@@ -193,7 +193,14 @@ checking_method（字符串，家长可独立执行的检查或反向验算）�
 	prompt := promptBuilder.String()
 	if req.ReportRequired {
 		prompt = strings.Replace(prompt, "字段必须且只能是：", "字段包含下列七项和 report_content：", 1)
-		prompt += teachingReportJointContract
+		// 联合求解的冻结合同已包含示例。单独适配时只输出指南，明确区分根对象和报告子对象。
+		if !strings.Contains(req.FrozenTeachingContract, teachingReportJointContract) {
+			prompt += teachingReportJointContract
+		}
+		prompt += `
+本次只返回指南对象本身，根对象恰好包含上述七项和 report_content。version、items、sections 只能并列放在 report_content 内，不能放在根对象或 items 的元素内。不要再包装 parent_guide 或 solution。
+完整层级示意（按前述合同写全每个非空数组，所有内容都取自本题）：
+{"answer":"…","full_solution_steps":["…"],"grade_level_method":"…","likely_mistakes":["…"],"parent_teaching_sequence":["…"],"follow_up_questions":["…"],"checking_method":"…","report_content":{"version":"teaching-report-content-v1","items":[{"problem_id":"current","short_title":"…","answers":[{"id":"a","text":"…"}],"steps":[]}],"sections":[{"id":"s","title":"…","problem_ids":["current"],"blocks":[{"id":"b","problem_ids":["current"],"text":"…"}],"diagram_ids":[],"method_notes":[]}]}}`
 	}
 	out, err := a.parentTeachingGuideGen(ctx, req.Subject, prompt, req.Grade)
 	if err != nil {
@@ -265,7 +272,7 @@ func (a *SolveAdapter) AuditParentTeachingGuide(ctx context.Context, req usecase
 	}
 	// 冻结背景提供教学方法与年级依据，表达偏好不改变共享内容审核的判据。
 	prompt := "Frozen generation context (use its facts, teaching methods and curriculum; assess validity only under the audit contract below):\n" + req.Request.FrozenTeachingContract + "\n\nAudit contract:\n" + auditContract +
-		"\nThe original mathematical solution is already verified and immutable. Audit only this supplied guide; do not generate another solution. A missing or unreadable student answer does not prove that the student left it blank, made an error, or mastered the concept. Check any student-specific claims against the supplied observation only. Output exactly one line: PARENT_GUIDE_AUDITS: <JSON array containing this one candidate's audit>.\n" + string(facts)
+		"\nThe supplied solution is immutable. Audit the guide for the frozen subject and grade. Use textual evidence for reading and writing tasks. Do not generate another solution. A missing or unreadable student answer does not prove that the student left it blank, made an error, or mastered the concept. Check any student-specific claims against the supplied observation only. Output exactly one line: PARENT_GUIDE_AUDITS: <JSON array containing this one candidate's audit>.\n" + string(facts)
 	if req.Request.ReportRequired {
 		prompt += teachingReportJointAudit
 	}

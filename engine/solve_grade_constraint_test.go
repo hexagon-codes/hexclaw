@@ -47,6 +47,24 @@ func TestVerifier_OutOfScope(t *testing.T) {
 	}
 }
 
+func TestLanguageTeachingSubjectAndGradeSurviveIndependentReview(t *testing.T) {
+	const problem = "这句话把河比作什么？"
+	spec := withVersionedParentGuideGeneration(solverSpec(problem, "语文", "", "六年级上", ""), solveWithTeachingReportV2, "按原文作答")
+	if strings.Contains(spec.Task, "只写数学推导") || strings.Contains(spec.Task, "the mathematical solution") || !strings.Contains(spec.Task, "原文") {
+		t.Fatal("language solving asked for mathematical reasoning")
+	}
+	scope := teachingVerificationScope(solveWithTeachingReportV2, "语文", "六年级上", "只依据课文")
+	v := verifierSpecWithSolution(problem, "依据原句", "玉带", scope)
+	for _, key := range []string{"语文", "六年级上", "只依据课文"} {
+		if !strings.Contains(v.Task, key) || !strings.Contains(v.verification.Constraint, key) {
+			t.Fatalf("missing teaching scope %q", key)
+		}
+	}
+	if teachingVerificationScope(solveWithParentGuideV1, "语文", "六年级上", "") != "" || teachingVerificationScope(solveWithTeachingReportV2, "数学", "六年级上", "分数") != "分数" {
+		t.Fatal("unrelated verifier scope changed")
+	}
+}
+
 func TestSolve_VerifierSeesWorkedStepsAndReverifyKeepsConstraint(t *testing.T) {
 	se := &solveExec{
 		verifierStdout: "COMPUTED: 42\n",

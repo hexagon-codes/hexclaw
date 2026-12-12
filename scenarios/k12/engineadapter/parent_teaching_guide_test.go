@@ -9,6 +9,20 @@ import (
 	"github.com/hexagon-codes/hexclaw/scenarios/k12/usecase"
 )
 
+func TestSingleGuideReportKeepsOneNestedContract(t *testing.T) {
+	var prompt string
+	a := NewSolveAdapter(nil, WithParentTeachingGuideGen(func(_ context.Context, _, message, _ string) (string, error) {
+		prompt = message
+		return `{"sections":[]}`, nil
+	}))
+	for _, contract := range []string{"", "frozen" + teachingReportJointContract} {
+		_, err := a.GenerateParentTeachingGuide(t.Context(), usecase.ParentTeachingGuideRequest{Subject: "数学", Grade: "六年级上", ReportRequired: true, FrozenTeachingContract: contract})
+		if err == nil || !strings.Contains(err.Error(), `unknown field "sections"`) || strings.Count(prompt, teachingReportJointContract) != 1 || !strings.Contains(prompt, "sections 只能并列放在 report_content 内") {
+			t.Fatalf("nested report contract lost or malformed report accepted: %v", err)
+		}
+	}
+}
+
 func TestSolveAdapterGenerateParentTeachingGuideUsesExactProblemAndVerifiedSolution(t *testing.T) {
 	var gotSubject, gotPrompt, gotGrade string
 	adapter := NewSolveAdapter(nil, WithParentTeachingGuideGen(func(

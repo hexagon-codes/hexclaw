@@ -243,6 +243,17 @@ func parseQuantityRelationAnswer(answer string) (quantityRelationAnswer, bool) {
 // 仅对唯一明确份数空格补单位；原候选、stdout及多空答案始终保留。
 func verificationAnswersEqual(problem, computed, candidate string) (equal, comparable bool) {
 	problem = elementarymath.PhotoVerificationProblem(problem)
+	if singleFractionShareScope(problem) {
+		// 仅比较完整的分子和分母，不从多解说明中摘取数值或使用浮点容差。
+		left, leftOK := elementarymath.ParseFractionSlotAnswer(computed)
+		right, rightOK := elementarymath.ParseFractionSlotAnswer(candidate)
+		if !leftOK || !rightOK {
+			return false, false
+		}
+		a, aOK := nonNegativeRat(left)
+		b, bOK := nonNegativeRat(right)
+		return aOK && bOK && a.Cmp(b) == 0, aOK && bOK
+	}
 	computed = verificationAnswerProjection(problem, computed)
 	candidate = verificationAnswerProjection(problem, candidate)
 	if equal, comparable, scoped := orderedVerificationAnswersEqual(problem, computed, candidate); scoped {
@@ -315,7 +326,9 @@ func verificationProgramPrompt(input *verificationInput) string {
 	if _, current, _, parsed := elementarymath.ParseMathSubproblem(problem); parsed {
 		problem = current
 	}
-	if count, ordered := orderedVerificationScope(problem); ordered {
+	if singleFractionShareScope(problem) {
+		guideContract += "\nThe two blanks form a single fraction. Independently compute the share and print one exact numerator/denominator fraction in COMPUTED.\n"
+	} else if count, ordered := orderedVerificationScope(problem); ordered {
 		guideContract += fmt.Sprintf("\nThe current task has %d ordered blanks. Independently compute every blank and print its complete quantity in original blank order, separated by commas, without replacing the quantities with variable assignments. If the task also asks for a named judgment, retain that judgment after a semicolon. Shared and canonical copies are not additional blanks.\n", count)
 	}
 	if len(input.ParentGuides) > 0 {
@@ -341,11 +354,17 @@ Optional solver_execution is application-provided evidence of a successful execu
 ` + guideContract + string(raw)
 }
 
+const verificationRepairSourcePrefix = "\nVERIFIER_REPAIR_SOURCE_JSON: "
+
 func parseVerificationProgram(raw string, input *verificationInput) (verificationProgram, error) {
 	var program verificationProgram
 	text := strings.TrimSpace(raw)
 	if strings.HasPrefix(text, "```json\n") && strings.HasSuffix(text, "\n```") {
 		text = strings.TrimSuffix(strings.TrimPrefix(text, "```json\n"), "\n```")
+	}
+	// 结构化回包投影为审核行后会丢失重名成员，须在解码前核对原文。
+	if hasReportContentGuideAudit(input.ParentGuides) && !uniqueGuideAuditMembers(json.NewDecoder(strings.NewReader(text))) {
+		return program, fmt.Errorf("verification program has invalid or duplicate JSON members")
 	}
 	decoder := json.NewDecoder(strings.NewReader(text))
 	decoder.DisallowUnknownFields()
@@ -491,7 +510,7 @@ func (e *ReActEngine) completeStandaloneVerification(ctx context.Context, sessio
 			resp.Content = verificationProgramJudgment(input, program, receipt, msg.Content, raw)
 			if attempt > 0 {
 				previous, _ := json.Marshal(originalRaw)
-				resp.Content += "\nVERIFIER_REPAIR_SOURCE_JSON: " + string(previous)
+				resp.Content += verificationRepairSourcePrefix + string(previous)
 			}
 			break
 		}

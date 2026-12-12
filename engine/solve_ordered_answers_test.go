@@ -1,6 +1,11 @@
 package engine
 
-import "testing"
+import (
+	"strings"
+	"testing"
+
+	"github.com/hexagon-codes/hexclaw/internal/elementarymath"
+)
 
 const orderedReciprocalProblem = "在括号里填上合适的数，使每组中的两个数互为倒数。\n- 4/11 和（　　）\n- 9 和（　　）\n- （　　）和 5/8\n- 1 和（　　）\n小明说：0的倒数也是0。他的说法对吗？请简要说明理由。"
 
@@ -58,6 +63,71 @@ func TestVerificationOrderedBlankValues(t *testing.T) {
 	}
 	if _, comparable := verificationAnswersEqual(problem, "3，1/7，5/4", "3，1/7"); comparable {
 		t.Fatal("partial blanks accepted")
+	}
+}
+
+func TestVerificationSingleFractionFill(t *testing.T) {
+	const question = "抽查60人，其中21人达标。达标人数占抽查总人数的(（ ）)/(（ ）)。"
+	wire := elementarymath.WithPhotoAnswerRequirements(question+elementarymath.PhotoMaterialSeparator+"全年级有200人。", question)
+	spec := verifierSpecWithSolution(wire, "21÷60=7/20。", "7/20", "")
+	prompt := verificationProgramPrompt(spec.verification)
+	if strings.Contains(prompt, "2 ordered blanks") || !strings.Contains(prompt, "numerator/denominator") || !strings.Contains(spec.Task, wire) {
+		t.Fatal("fraction target or frozen source was lost")
+	}
+	for _, tc := range []struct {
+		question, computed, candidate string
+		equal, comparable             bool
+	}{
+		{wire, "21/60", "7/20", true, true},
+		{"合格件数占总数的（ ）/（ ）。", "4/10", `\(\frac{2}{5}\)`, true, true},
+		{wire, "7/20", "20/7", false, true},
+		{wire, "7/20", "3500001/10000000", false, true},
+		{wire, "7/20", "7/20或21/60，答案不唯一", false, false},
+		{wire, "7/20；另外70人", "7/20", false, false},
+		{wire, "7/0", "7/0", false, false},
+		{wire, "7，20", "7，20", false, false},
+		{wire, "35%", "35%", false, false},
+		{wire, "70人", "70人", false, false},
+		{"抽查（ ）人，达标人数占抽查总人数的（ ）/（ ）。", "7/20", "7/20", false, false},
+		{question + "估计全年级达标人数。", "7/20", "7/20", false, false},
+		{"先求达标人数，再填达标人数占总人数的（ ）/（ ）。", "7/20", "7/20", false, false},
+		{"用最简分数表示达标人数占总人数的（ ）/（ ）。", "21/60", "7/20", false, false},
+		{"达标人数和总人数分别是（ ）、（ ）。", "7/20", "7/20", false, false},
+	} {
+		equal, comparable := verificationAnswersEqual(tc.question, tc.computed, tc.candidate)
+		if equal != tc.equal || comparable != tc.comparable {
+			t.Errorf("question=%q computed=%q candidate=%q got %v/%v, want %v/%v", tc.question, tc.computed, tc.candidate, equal, comparable, tc.equal, tc.comparable)
+		}
+	}
+}
+
+func TestSingleFractionFillRequiresVerifiedAgreement(t *testing.T) {
+	const question = "抽查60人，其中21人达标。达标人数占抽查总人数的(（ ）)/(（ ）)。"
+	const stdout = "60×7/20=21人\nCOMPUTED: 7/20\n"
+	const agree = "VERDICT: AGREE\nPROCESS: VALID\nCOMPUTED: 7/20"
+	for _, tc := range []struct {
+		name, output, stdout, answer string
+		want                         verifyVerdict
+		grounded                     bool
+	}{
+		{"equivalent", agree, stdout, "21/60", verdictAgree, true},
+		{"missing receipt", agree, "", "7/20", verdictAgree, false},
+		{"conflicting stdout", agree, "COMPUTED: 20/7\n", "7/20", verdictAgree, false},
+		{"multiple answers", agree, stdout, "7/20或21/60，答案不唯一", verdictAgree, false},
+		{"no process", "VERDICT: AGREE\nCOMPUTED: 7/20", stdout, "7/20", verdictAgree, false},
+		{"invalid", "VERDICT: AGREE\nPROCESS: INVALID\nCOMPUTED: 7/20", stdout, "7/20", verdictDisagree, false},
+		{"rejected", "VERDICT: DISAGREE\nPROCESS: VALID\nCOMPUTED: 7/20", stdout, "7/20", verdictDisagree, false},
+		{"unknown", "VERDICT: UNVERIFIABLE\nPROCESS: VALID\nCOMPUTED: 7/20", stdout, "7/20", verdictUnverifiable, false},
+		{"out of scope", "VERDICT: OUT_OF_SCOPE\nPROCESS: VALID\nCOMPUTED: 7/20", stdout, "7/20", verdictOutOfScope, false},
+		{"not explicit", "AGREE\nPROCESS: VALID\nCOMPUTED: 7/20", stdout, "7/20", verdictAgree, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			exec := &solveExec{verifierOut: tc.output, verifierStdout: tc.stdout}
+			verdict, _, grounded := NewSolveSkill(exec.fn, nil).verifySolution(t.Context(), question, "21÷60=7/20。\n答案："+tc.answer, tc.answer, "")
+			if verdict != tc.want || grounded != tc.grounded {
+				t.Fatalf("verdict=%s grounded=%v want %s/%v", verdictString(verdict), grounded, verdictString(tc.want), tc.grounded)
+			}
+		})
 	}
 }
 

@@ -18,6 +18,20 @@ var orderedAnswerSeparator = regexp.MustCompile(`[,，、]`)
 var namedJudgmentAnswer = regexp.MustCompile(`^([\p{Han}]{1,12})的说法(不正确|不对|错误|正确|对)(.*)$`)
 var numericalClaimRe = regexp.MustCompile(`([\p{Han}]{1,12})算出`)
 var namedResultJudgmentRe = regexp.MustCompile(`^([\p{Han}]{1,12})的结果(不正确|错误|正确)(.*)$`)
+var fractionShareTargetRe = regexp.MustCompile(`占[\p{Han}]+的(?:□/□|\(□\)/\(□\))[。.]?$`)
+var otherShareRequirementRe = regexp.MustCompile(`[?？;；_＿=＝求]|\\(?:phantom|quad)|多少|几分|最简|分别|列式|写出|说明|判断|解释|计算`)
+
+// 占比问句末尾的上下两空只填写一个分数。仅检查当前问项，不合并其他空位、问项或格式要求。
+func singleFractionShareScope(problem string) bool {
+	if _, current, _, ok := elementarymath.ParseMathSubproblem(problem); ok {
+		problem = current
+	}
+	if !strings.Contains(problem, "占") || !strings.Contains(problem, "/") {
+		return false
+	}
+	view := strings.Join(strings.Fields(verificationBlankSlotRe.ReplaceAllString(problem, "□")), "")
+	return strings.Count(view, "□") == 2 && fractionShareTargetRe.MatchString(view) && !otherShareRequirementRe.MatchString(view)
+}
 
 func asksSingleJudgment(problem string) bool {
 	count := 0
@@ -30,6 +44,9 @@ func asksSingleJudgment(problem string) bool {
 // orderedVerificationScope 只比较原题明确的多个填空，混合判断时必须一并保留。
 func orderedVerificationScope(problem string) (int, bool) {
 	// 分数的分子/分母及完整配对、算式族沿各自领域合同，不能当成独立数值列表。
+	if singleFractionShareScope(problem) {
+		return 1, false
+	}
 	if _, _, fraction := elementarymath.ParseFractionSlotProblem(problem); fraction {
 		return 0, false
 	}
