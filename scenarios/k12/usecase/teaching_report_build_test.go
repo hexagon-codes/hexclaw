@@ -7,10 +7,34 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/hexagon-codes/hexclaw/scenarios/k12"
 )
+
+func TestTeachingEquationSegmentsPreserveSource(t *testing.T) {
+	for _, tc := range []struct {
+		source string
+		count  int
+	}{
+		{`\text{参照量为 }a\,\mathrm{TB}\ (a>0)\quad;\quad (4.8\div a)=(12\div a)\times\frac{2}{5}\quad;\quad [(4.8\div a)\div\frac{2}{5}]\times a=12\,\mathrm{(TB)}`, 3},
+		{`\text{a;b}\quad;\quad\frac{x;y}{z};(a;b);[c;d]`, 4},
+		{`\frac{1}{2}=0.5`, 1},
+		{`\text{not closed;a;b`, 1},
+		{`(a;b);c`, 2},
+	} {
+		b := reportProjectionBuilder{formulas: map[string]string{}}
+		parts := b.equations(tc.source)
+		var recovered strings.Builder
+		for _, part := range parts {
+			recovered.WriteString(b.formulas[part.(map[string]string)["math_ref"]])
+		}
+		if len(parts) != tc.count || recovered.String() != tc.source {
+			t.Fatalf("segments=%d want=%d preserved=%v", len(parts), tc.count, recovered.String() == tc.source)
+		}
+	}
+}
 
 // 模型替身只补充其返回解法的内容摘要，回执仍经正式任务及存储提交生成。
 type teachingReportFixtureSolver struct {

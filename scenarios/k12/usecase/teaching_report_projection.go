@@ -176,6 +176,9 @@ func projectTeachingReportPDF(report k12.TeachingReport, branding TeachingReport
 					kind = "equation"
 				}
 				content := map[string]any{"kind": kind, "content": b.value(block.Text, block.LaTeX)}
+				if block.LaTeX != "" {
+					content["content"] = b.equations(block.LaTeX)
+				}
 				switch block.Purpose {
 				case k12.TeachingReportExplanationSupplement:
 					content["kind"] = "supplement"
@@ -274,6 +277,55 @@ func (b *reportProjectionBuilder) math(latex string) any {
 	id := "f_" + hex.EncodeToString(sum[:])
 	b.formulas[id] = latex
 	return map[string]string{"kind": "math", "math_ref": id}
+}
+
+// 同一讲解块的独立算式在顶层分号后可换行；不拆分数、文本、括号中的数学结构。
+// 每个片段仍交给同一个公式编译器，原报告与拼回后的表达式逐字一致。
+func (b *reportProjectionBuilder) equations(latex string) []any {
+	start, braces, parens, brackets := 0, 0, 0, 0
+	var parts []any
+	for i := 0; i < len(latex); i++ {
+		if latex[i] == '\\' {
+			if i+1 < len(latex) {
+				i++
+			}
+			continue
+		}
+		switch latex[i] {
+		case '{':
+			braces++
+		case '}':
+			braces--
+		case '(':
+			if braces == 0 {
+				parens++
+			}
+		case ')':
+			if braces == 0 {
+				parens--
+			}
+		case '[':
+			if braces == 0 {
+				brackets++
+			}
+		case ']':
+			if braces == 0 {
+				brackets--
+			}
+		case ';':
+			if braces == 0 && parens == 0 && brackets == 0 && strings.TrimSpace(latex[i+1:]) != "" {
+				parts = append(parts, b.math(latex[start:i+1]))
+				start = i + 1
+			}
+		}
+		if braces < 0 || parens < 0 || brackets < 0 {
+			return []any{b.math(latex)}
+		}
+	}
+	if braces != 0 || parens != 0 || brackets != 0 {
+		return []any{b.math(latex)}
+	}
+	return append(parts, b.math(latex[start:]))
 }
 
 func (b *reportProjectionBuilder) value(text, latex string) []any {
