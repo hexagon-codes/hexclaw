@@ -21,7 +21,13 @@ import (
 )
 
 // 修改识题、评估或报告语义时升级此合同；模型、技能、档案及模板另按冻结内容隔离。
-const photoGradingCacheContract = "photo-grading-result-v24"
+const photoGradingCacheContract = "photo-grading-result-v25"
+
+// 空白卷完成投递不等于每道题已有解答。仅限制不同新消息间的结果复用，
+// 同一入站命令仍按原回执恢复，真实批改的未判定结论也不重算。
+func reusablePhotoItem(intent PhotoTaskIntent, item PhotoGradeItem) bool {
+	return item.Status != PhotoFailed && (intent != PhotoTaskBlankWorksheet || item.Status == PhotoBlankSolved)
+}
 
 // 文件精确匹配保留方向等元数据；重拍、重新压缩或任何笔迹变化均不沿用旧评分。
 func photoGradingImageDigest(data []byte) string {
@@ -116,7 +122,7 @@ func (o *GradingOrchestrator) photoGradingCacheKey(ctx context.Context, in Start
 	return key, nil
 }
 
-func (o *GradingOrchestrator) validCachedPhotoResult(ctx context.Context, agent string, cached k12storage.PhotoGradingReuse) (job GradingJobView, reusable bool, resultErr error) {
+func (o *GradingOrchestrator) validCachedPhotoResult(ctx context.Context, agent string, intent PhotoTaskIntent, cached k12storage.PhotoGradingReuse) (job GradingJobView, reusable bool, resultErr error) {
 	reason := "job_unavailable_or_incomplete"
 	defer func() {
 		if !reusable {
@@ -171,7 +177,7 @@ func (o *GradingOrchestrator) validCachedPhotoResult(ctx context.Context, agent 
 			return job, false, nil
 		}
 		var result PhotoGradeItem
-		if json.Unmarshal([]byte(item.ResultJSON), &result) != nil || result.Status == PhotoFailed {
+		if json.Unmarshal([]byte(item.ResultJSON), &result) != nil || !reusablePhotoItem(intent, result) {
 			return job, false, nil
 		}
 		if item.AnswerSource != nil && item.AnswerSource.Kind == k12.ProblemAnswerAsset {
@@ -260,7 +266,7 @@ func (o *GradingOrchestrator) findPhotoGradingReuse(ctx context.Context, in Star
 	}
 	logger.FromContext(ctx).Info("Photo grading cache lookup completed", "agent_id", in.Photo.AgentName, "source_key", in.SourceKey, "cache_key", cacheKey, "candidate_count", len(candidates))
 	for _, cached := range candidates {
-		job, valid, err := o.validCachedPhotoResult(ctx, in.Photo.AgentName, cached)
+		job, valid, err := o.validCachedPhotoResult(ctx, in.Photo.AgentName, in.Photo.TaskIntent, cached)
 		if err != nil || !valid {
 			logger.FromContext(ctx).Info("Photo grading cache candidate rejected", "agent_id", in.Photo.AgentName, "source_job_id", cached.JobID,
 				"artifact_id", cached.ArtifactID, "reason", "frozen_result_not_reusable", "error_type", fmt.Sprintf("%T", err))
@@ -282,7 +288,7 @@ func (o *GradingOrchestrator) publishPhotoGradingCache(ctx context.Context, run 
 		return
 	}
 	for _, item := range run.result.Items {
-		if item.Status == PhotoFailed || item.Recognized.ConfirmedVersion > 1 ||
+		if !reusablePhotoItem(run.req.TaskIntent, item) || item.Recognized.ConfirmedVersion > 1 ||
 			(item.Recognized.ConfirmationRequired && !run.req.SourceUncertaintyFinalized) {
 			return
 		}

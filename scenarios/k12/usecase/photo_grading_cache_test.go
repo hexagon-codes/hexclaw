@@ -280,6 +280,81 @@ func TestPhotoGradingCacheImageTaskKeepsNewMessageIdentity(t *testing.T) {
 	}
 }
 
+func TestPhotoGradingCacheDoesNotAdoptIncompleteBlankPage(t *testing.T) {
+	ctx := t.Context()
+	t.Setenv("HEXCLAW_ASSET_ROOT", t.TempDir())
+	rec := &countingRecognizer{questions: []RecognizedQuestion{
+		{Question: "2+2=", Subject: "数学", AnswerState: AnswerStateBlank, RecognitionConfidence: float64Ptr(0.98)},
+		{Question: "3+3=", Subject: "数学", AnswerState: AnswerStateBlank, OCRSignals: []string{"clipped"}, RecognitionConfidence: float64Ptr(0.2)},
+	}}
+	o := newParallelAnchorOrchestrator(t, rec, nil, WithGradingRunDir(t.TempDir()))
+	o.deps.Solver, o.deps.Grader = &assetReuseSolver{}, &assetReuseGrader{}
+	o.deps.TextbookOwnerID, o.deps.GradingBudgetSnapshot = DefaultLocalOwnerScope, orchestratorTestBudget()
+	o.deps.PageAssets = assetstore.PageStore{}
+	data := validPNGFixture(t, "two-blank")
+	repo := &PageAssetRepository{Records: o.deps.Records}
+	ready, err := repo.Persist(ctx, "cache-owner", "mingming", data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, _ := newImageTaskCoordinatorForTest(t, &imageTaskClassifierStub{})
+	c.Records, c.Grading, c.PageAssets, c.NewID = o.deps.Records, o, repo, nil
+	c.Now = func() int64 { return time.Now().Unix() }
+	message := func(id string) StartPhotoGradingInput {
+		t.Helper()
+		input := testCreateImageTaskInput()
+		input.SourceRef, input.SourceKind = id, k12.ImageTaskSourceIM
+		input.OwnerScope, input.SourceAssetRefs = "cache-owner", []string{ready.Metadata.PageAssetID}
+		prepared, _, err := c.Create(ctx, input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dispatch, _, err := c.Records.CommitImageTaskRouting(ctx, "mingming", prepared.Dispatch.DispatchID, prepared.Dispatch.Version,
+			k12storage.ImageTaskRoutingDecision{Intent: k12.ImageTaskIntentBlankWorksheet, Confidence: 1, Evidence: []string{"blank worksheet"}, InvocationResultDigest: "sha256:cache-classification"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return StartPhotoGradingInput{SourceKind: "image_task", SourceKey: dispatch.DispatchID, ParentAutomaticAttemptID: dispatch.DispatchID + ":cache", ParentAutomaticDeadlineAt: time.Now().Unix() + 600, BudgetSnapshot: o.deps.GradingBudgetSnapshot,
+			Photo: PhotoGradeRequest{AgentName: "mingming", Grade: "六年级上", SourceSession: input.SourceSessionID, TaskIntent: PhotoTaskBlankWorksheet, Image: data, SourcePageAssetID: ready.Metadata.PageAssetID}}
+	}
+	in := message("original")
+	first, _, err := o.StartPhotoGradingJob(ctx, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = o.RunGradingJob(ctx, first.Record.RecordID); err != nil {
+		t.Fatal(err)
+	}
+	join, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err = o.WaitForIdle(join); err != nil {
+		t.Fatal(err)
+	}
+	done, err := o.deps.GetGradingJob(ctx, "mingming", first.Record.RecordID)
+	if err != nil || done.Record.Status != k12.GradingStageCompleted {
+		t.Fatalf("terminal status missing: %v %s", err, done.Record.Status)
+	}
+	items, err := o.deps.Records.ListGradingAssessmentItems(ctx, "mingming", first.Record.RecordID)
+	counts := map[string]int{}
+	for _, item := range items {
+		counts[string(item.Status)]++
+	}
+	if err != nil || len(items) != 2 || counts[string(k12.GradingAssessmentBlankSolved)] != 1 || counts[string(k12.GradingAssessmentAnswerUnclear)] != 1 {
+		t.Fatalf("need one solved and one unclear item, err=%v counts=%v", err, counts)
+	}
+	// 同命令从已冻结的父预算恢复，不能拿新的时限冒充旧尝试。
+	in.ParentAutomaticDeadlineAt = done.Fields.ParentAutomaticDeadlineAt
+	same, created, err := o.StartPhotoGradingJob(ctx, in)
+	if err != nil || created || same.Record.RecordID != first.Record.RecordID {
+		t.Fatalf("same command should replay: %v", err)
+	}
+	in = message("new-photo-message")
+	next, created, err := o.StartPhotoGradingJob(ctx, in)
+	if err != nil || !created || next.Record.RecordID == first.Record.RecordID {
+		t.Fatalf("incomplete worksheet reused for a new command: %v", err)
+	}
+}
+
 func TestPhotoGradingCacheKeepsKnownUntrustedConclusion(t *testing.T) {
 	ctx := context.Background()
 	t.Setenv("HEXCLAW_ASSET_ROOT", t.TempDir())
