@@ -311,6 +311,7 @@ Rules:
 - Adjacent problem fragments visible at a crop edge are context, not evidence that this target is cropped or ambiguous. Report a cropping or ownership risk in ocr_signals only when this target's printed question or active handwritten answer is actually incomplete, obscured, or cannot be assigned reliably. If the target's source and active answer are complete and ownership is clear, do not report risk merely because neighboring text or clearly cancelled neighboring handwriting is visible. Preserve uncertainty for genuinely missing target symbols, unreadable active work, or unclear ownership; never infer missing content.
 - answer_bbox is the tight rectangle around the active final handwritten answer (or active handwritten working if there is no final value). Use integer pixels RELATIVE TO THIS CROP, not the contact sheet or full page. Respect the supplied crop width/height. Never return the whole question rectangle or printed text. For blank/unclear or an uncertain location use null; do not guess coordinates.
 The supplied section and display_label identify the target printed problem. Context from another section or an adjacent problem is not target handwriting, even if visible inside the crop.
+When one shared diagram shows multiple separately labelled subquestions, locate each requested printed label even if the approximate focus is offset. Return ONLY that label's complete question, including units and blanks, without the label, shared lead-in, diagram description or sibling questions. Use the full image for this check.
 Authorized crops:
 `
 

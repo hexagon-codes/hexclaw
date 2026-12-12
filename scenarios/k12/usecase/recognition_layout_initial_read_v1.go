@@ -46,13 +46,9 @@ func (e *durableRecognitionPhysicalCallExecutor) validateInitialReadSourceV1(ctx
 	if source.InvocationID == "" || !validModelInvocationDigest(source.ResultDigest) {
 		return fmt.Errorf("%w: initial-read physical source is unavailable", k12.ErrRecognitionLayoutPlanV2Unauthorized)
 	}
-	inspectCtx, cancel := gradingDurableCommitContext(ctx)
-	defer cancel()
-	child, err := e.o.deps.Records.GetModelPhysicalInvocation(inspectCtx, e.parent.AgentName, source.InvocationID)
-	if err != nil {
-		return err
-	}
-	run, err := e.o.ensureRun(inspectCtx, e.parent.JobID)
+	runCtx, cancelRun := gradingDurableCommitContext(ctx)
+	run, err := e.o.ensureRun(runCtx, e.parent.JobID)
+	cancelRun()
 	if err != nil {
 		return err
 	}
@@ -72,7 +68,18 @@ func (e *durableRecognitionPhysicalCallExecutor) validateInitialReadSourceV1(ctx
 		}
 	}
 	wantID, err := stableRecognitionPhysicalInvocationIDForCall(e.parent.InvocationID, call)
-	if err != nil || wantID != source.InvocationID || !recognitionPhysicalChildMatchesCall(e.parent, child, call) || child.Status != k12.ModelInvocationSucceeded || child.FailureKind != "" || child.ResultDigest != source.ResultDigest || child.Attempt != 1 {
+	if err != nil || wantID != source.InvocationID {
+		return fmt.Errorf("%w: initial-read physical identity drifted", k12.ErrRecognitionLayoutPlanV2Unauthorized)
+	}
+	// 先重建并核对原始像素，再开启短时回读窗口。大图编码不占数据库预算；
+	// 回执状态和原始正文仍在同一窗口核对，不延长模型请求或任务期限。
+	inspectCtx, cancel := gradingDurableCommitContext(ctx)
+	defer cancel()
+	child, err := e.o.deps.Records.GetModelPhysicalInvocation(inspectCtx, e.parent.AgentName, source.InvocationID)
+	if err != nil {
+		return err
+	}
+	if !recognitionPhysicalChildMatchesCall(e.parent, child, call) || child.Status != k12.ModelInvocationSucceeded || child.FailureKind != "" || child.ResultDigest != source.ResultDigest || child.Attempt != 1 {
 		return fmt.Errorf("%w: initial-read physical source drifted", k12.ErrRecognitionLayoutPlanV2Unauthorized)
 	}
 	payload, err := e.o.deps.Records.LoadSucceededModelPhysicalInvocationResultContent(inspectCtx, e.parent.AgentName, source.InvocationID, source.ResultDigest)

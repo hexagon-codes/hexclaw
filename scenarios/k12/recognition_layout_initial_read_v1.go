@@ -328,14 +328,16 @@ func CanonicalRecognitionLayoutInitialReadEntriesV1(raw string) ([]json.RawMessa
 	var entries []json.RawMessage
 	// 可选页面方向与题目转写分别投影；原物理响应仍完整冻结。
 	delete(envelope, "page_orientation")
+	var scope *RecognitionImageScopeV1
 	if _, scoped := envelope["scope"]; scoped {
-		if scope, scopeErr := ParseRecognitionImageScopeV1(raw); scopeErr != nil || scope == nil {
+		if scope, err = ParseRecognitionImageScopeV1(raw); err != nil || scope == nil {
 			return nil, fmt.Errorf("%w: initial read scope is invalid", ErrRecognitionProtocolInvalid)
 		}
 		delete(envelope, "scope")
+		delete(envelope, "gaps") // 仅限上面已验证的空观察。
 	}
 	if _, compact := envelope["format"]; compact {
-		entries, err = canonicalRecognitionLayoutInitialReadCompactV1(envelope)
+		entries, err = canonicalRecognitionLayoutInitialReadCompactV1(envelope, scope)
 		if err != nil {
 			return nil, err
 		}

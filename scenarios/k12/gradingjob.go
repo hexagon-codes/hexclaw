@@ -96,6 +96,8 @@ type GradingModelSnapshot struct {
 	// RecognizingRequestPolicy is a stage-scoped control-plane snapshot. Its
 	// presence does not authorize locating or any other operation to inherit it.
 	RecognizingRequestPolicy ModelRequestPolicySnapshot `json:"recognizing_request_policy,omitzero"`
+	// 只约束新图片的求解、核验及评分子请求，与识题策略分别冻结。
+	SolveReasoningControlDigest string `json:"solve_reasoning_control_digest,omitempty"`
 }
 
 // NormalizeGradingModelSnapshot freezes a stable route identity for old

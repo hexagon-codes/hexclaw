@@ -73,6 +73,23 @@ func testConfiguredRecognizingPolicyWireAndStageIsolation(t *testing.T, provider
 		}, map[string]hexagon.Provider{name: llmrouter.NewProviderFromConfig(name, cfg)})
 	}
 	router := makeRouter(providerName, providerConfig)
+	cfg := router.ActiveConfig()
+	digest := k12ImageSolveControl(cfg, providerName, model)
+	if (digest != "") != (control.Dialect == config.LLMReasoningDialectThinking) || k12ImageSolveControl(cfg, providerName, "not-declared") != "" {
+		t.Fatal("incorrect photo solve control")
+	}
+	cfg.DefaultReasoningPolicy.Mode = config.ReasoningPolicyModeOn
+	for _, gen := range []bool{true, false} {
+		req := hexagon.CompletionRequest{Model: model}
+		frozen := k12.WithGradingModelSnapshot(t.Context(), k12.GradingModelSnapshot{Model: model, Provider: providerName, SolveReasoningControlDigest: digest})
+		applyK12GuideControl(frozen, &req, gen)
+		if (req.Metadata["thinking"] == "off") != (digest != "") || (req.ResponseFormat != nil) != (gen && digest != "") {
+			t.Fatal("grade control drift in guide or audit")
+		}
+	}
+	if k12ImageSolveControl(cfg, providerName, model) != "" {
+		t.Fatal("overrode explicit thinking policy")
+	}
 	snapshot, err := resolveK12GradingModelSnapshot(router, k12.GradingModelSnapshot{})
 	if err != nil {
 		t.Fatal(err)

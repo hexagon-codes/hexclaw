@@ -637,7 +637,7 @@ func (c *ImageTaskCoordinator) createImageTaskPage(ctx context.Context, in Creat
 		SolveInstructionPolicy: k12.RecognitionCurrentSolveInstruction,
 		SourceCoordinatePolicy: k12.RecognitionSourceAbsolutePixels,
 		SourceReviewPolicy:     k12.RecognitionImageSourceUprightReviewPolicyV3, SourceComparisonPolicy: k12.RecognitionImageSourceComparisonPolicyV3,
-		IncludeSharedReviewRegions: true, SharedReviewPolicy: k12.RecognitionSharedReviewSingleView,
+		IncludeSharedReviewRegions: true, SharedReviewPolicy: k12.RecognitionSharedReviewWholeGroup,
 		ExcludeObservedNonQuestions: strings.TrimSpace(in.MessageIntent) == "",
 	}
 	route = k12.NormalizeImageTaskRouteSnapshot(route)
@@ -741,18 +741,19 @@ func gradingSnapshotFromImageRoute(route k12.ImageTaskRouteSnapshot) k12.Grading
 		contract = k12.MathExecutionContractLegacy
 	}
 	snapshot := k12.GradingModelSnapshot{
-		MathExecutionContract:    contract,
-		Provider:                 route.Provider,
-		Model:                    route.Model,
-		Route:                    route.Route,
-		ProviderInstanceID:       route.ProviderInstanceID,
-		ConfigFingerprint:        route.ConfigFingerprint,
-		CapabilityReceiptDigest:  route.CapabilityReceiptDigest,
-		ProbePolicyVersion:       route.ProbePolicyVersion,
-		Capability:               route.Capability,
-		TimeoutMS:                route.TimeoutMS,
-		Fallback:                 route.FallbackPolicy,
-		RecognizingRequestPolicy: route.RecognizingRequestPolicy,
+		MathExecutionContract:       contract,
+		Provider:                    route.Provider,
+		Model:                       route.Model,
+		Route:                       route.Route,
+		ProviderInstanceID:          route.ProviderInstanceID,
+		ConfigFingerprint:           route.ConfigFingerprint,
+		CapabilityReceiptDigest:     route.CapabilityReceiptDigest,
+		ProbePolicyVersion:          route.ProbePolicyVersion,
+		Capability:                  route.Capability,
+		TimeoutMS:                   route.TimeoutMS,
+		Fallback:                    route.FallbackPolicy,
+		RecognizingRequestPolicy:    route.RecognizingRequestPolicy,
+		SolveReasoningControlDigest: route.SolveReasoningControlDigest,
 	}
 	return k12.NormalizeGradingModelSnapshot(snapshot)
 }

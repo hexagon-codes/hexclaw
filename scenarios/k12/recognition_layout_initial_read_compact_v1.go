@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -20,7 +21,7 @@ type recognitionInitialReadCompactSectionV1 struct {
 }
 
 // 紧凑格式只减少传输重复；规范来源条目仍由原物理响应确定性展开。
-func canonicalRecognitionLayoutInitialReadCompactV1(envelope map[string]json.RawMessage) ([]json.RawMessage, error) {
+func canonicalRecognitionLayoutInitialReadCompactV1(envelope map[string]json.RawMessage, scope *RecognitionImageScopeV1) ([]json.RawMessage, error) {
 	fail := func(detail string) ([]json.RawMessage, error) {
 		return nil, fmt.Errorf("%w: compact initial read %s", ErrRecognitionProtocolInvalid, detail)
 	}
@@ -80,7 +81,7 @@ func canonicalRecognitionLayoutInitialReadCompactV1(envelope map[string]json.Raw
 	}
 	result := make([]json.RawMessage, len(targets))
 	for i, target := range targets {
-		entry, err := expandRecognitionInitialReadCompactTargetV1(target, i, sections, conditions)
+		entry, err := expandRecognitionInitialReadCompactTargetV1(target, i, sections, conditions, scope)
 		if err != nil {
 			return fail(err.Error())
 		}
@@ -92,6 +93,7 @@ func canonicalRecognitionLayoutInitialReadCompactV1(envelope map[string]json.Raw
 func expandRecognitionInitialReadCompactTargetV1(
 	target map[string]json.RawMessage, index int,
 	sections []recognitionInitialReadCompactSectionV1, conditions []string,
+	scope *RecognitionImageScopeV1,
 ) (json.RawMessage, error) {
 	if !initialReadCompactExactFieldsV1(target, initialReadCompactTargetFieldsV1...) {
 		return nil, fmt.Errorf("target fields are invalid")
@@ -123,7 +125,7 @@ func expandRecognitionInitialReadCompactTargetV1(
 	shared := make([]string, 0, len(sharedIndices))
 	seen := make(map[int]struct{}, len(sharedIndices))
 	for _, reference := range sharedIndices {
-		if reference == nil || *reference < 0 || *reference >= len(conditions) {
+		if reference == nil || *reference < 0 {
 			return nil, fmt.Errorf("shared condition reference is invalid")
 		}
 		conditionIndex := *reference
@@ -131,6 +133,18 @@ func expandRecognitionInitialReadCompactTargetV1(
 			return nil, fmt.Errorf("shared condition reference is duplicated")
 		}
 		seen[conditionIndex] = struct{}{}
+		// 部分首读把全部共享文字放在 scope.dependencies，又在 shared
+		// 重复引用同一材料。仅当条件表为空且该材料明确属于本题时，
+		// 复用已有归属，不把图示说明复制成印刷题干。
+		if len(conditions) == 0 && scope != nil && conditionIndex < len(scope.Dependencies) {
+			dep := scope.Dependencies[conditionIndex]
+			if len(dep.ForOrders) >= 2 && slices.Contains(dep.ForOrders, index+1) && strings.TrimSpace(dep.Text) != "" {
+				continue
+			}
+		}
+		if conditionIndex >= len(conditions) {
+			return nil, fmt.Errorf("shared condition reference is invalid")
+		}
 		shared = append(shared, conditions[conditionIndex])
 	}
 	region, err := initialReadCompactRegionV1(target["region"])

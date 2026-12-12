@@ -38,7 +38,8 @@ func RecognitionReviewBatchSize(plan RecognitionLayoutPlanV2, targets []Recognit
 // SharedRecognitionReviewLayout 只把共同引用同一冻结材料的裁片放入同一坐标系。
 // 其余题仍按顺序排列。旧计划和没有共享材料的批次沿原合图合同。
 func SharedRecognitionReviewLayout(plan RecognitionLayoutPlanV2, targets []RecognitionLayoutTargetV2) *RecognitionReviewSheet {
-	if len(targets) < 2 || plan.ScopeInput == nil || plan.ScopeInput.SharedReviewPolicy != RecognitionSharedReviewSingleView ||
+	if len(targets) < 2 || plan.ScopeInput == nil ||
+		(plan.ScopeInput.SharedReviewPolicy != RecognitionSharedReviewSingleView && plan.ScopeInput.SharedReviewPolicy != RecognitionSharedReviewWholeGroup) ||
 		!plan.ScopeInput.IncludeSharedReviewRegions || plan.Scope == nil || len(plan.Scope.Excluded) != 0 ||
 		len(plan.Scope.SelectedOrders) != len(plan.ObservedTargets) {
 		return nil

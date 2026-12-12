@@ -111,6 +111,8 @@ type ImageTaskRouteSnapshot struct {
 	TimeoutMS                int                        `json:"timeout_ms,omitempty"`
 	FallbackPolicy           string                     `json:"fallback_policy,omitempty"`
 	RecognizingRequestPolicy ModelRequestPolicySnapshot `json:"recognizing_request_policy,omitzero"`
+	// 只约束新图片的求解、核验及评分子请求，与识题策略分别冻结。
+	SolveReasoningControlDigest string `json:"solve_reasoning_control_digest,omitempty"`
 }
 
 func NormalizeImageTaskRouteSnapshot(s ImageTaskRouteSnapshot) ImageTaskRouteSnapshot {

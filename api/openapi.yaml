@@ -33293,6 +33293,9 @@ components:
           description: |-
             RecognizingRequestPolicy is a stage-scoped control-plane snapshot. Its
             presence does not authorize locating or any other operation to inherit it.
+        solve_reasoning_control_digest:
+          type: string
+          description: 新图片任务独立冻结的求解阶段推理开关摘要。
         route:
           description: |-
             Route is the immutable provider/model routing identity captured when the
@@ -36691,6 +36694,8 @@ components:
           type: string
         recognizing_request_policy:
           $ref: "#/components/schemas/K12PracticeModelRequestPolicySnapshot"
+        solve_reasoning_control_digest:
+          type: string
       required:
         - provider
         - model
@@ -39754,6 +39759,8 @@ components:
           type: string
         recognizing_request_policy:
           $ref: "#/components/schemas/K12Recordsscenarios_k12_ModelRequestPolicySnapshot"
+        solve_reasoning_control_digest:
+          type: string
         route:
           type: string
         timeout_ms:
@@ -40035,6 +40042,8 @@ components:
           type: string
         recognizing_request_policy:
           $ref: "#/components/schemas/K12Recordsscenarios_k12_ModelRequestPolicySnapshot"
+        solve_reasoning_control_digest:
+          type: string
         route:
           type: string
         selection_source:

@@ -55,6 +55,42 @@ func TestGeometrySourceCaptionPreservesQuantityAndUnit(t *testing.T) {
 	}
 }
 
+func TestSharedDiagramLabelEvidence(t *testing.T) {
+	const firstText = `将这两个圆按如图①所示放置,涂色部分的面积是(    )cm\(^2\)。`
+	const lead = "1. 如下图，有大小两个圆。\n"
+	const review = lead + `（图中两个圆分别标注：左圆 \(r=3\text{ cm}\)，右圆 \(d=4\text{ cm}\)）
+(1) 将这两个圆按如图①所示放置，涂色部分的面积是(        )\(\text{cm}^2\)。`
+	target := k12.RecognitionLayoutTargetV2{TargetID: "t", ManifestOrder: 1, SourceNumberPath: []string{"1", "(1)"}}
+	plan := k12.RecognitionLayoutPlanV2{AuthorizedPlanDigest: "plan", ScopeInput: &k12.RecognitionImageScopeInputV1{SharedReviewPolicy: k12.RecognitionSharedReviewWholeGroup}, Scope: &k12.RecognitionImageScopeV1{Dependencies: []k12.RecognitionImageScopeDependencyV1{{ForOrders: []int{1, 2}, Text: "1. 如下图,有大小两个圆。 左侧圆标注 r=3 cm，右侧圆标注 d=4 cm，箭头指向图①和图②。"}}}}
+	first := RecognizedQuestion{Subject: "数学", AnswerState: AnswerStateBlank, RawTranscription: firstText, SourceNumberPath: target.SourceNumberPath, DisplayLabel: "(1)", RecognitionConfidence: float64Ptr(.98)}
+	for _, text := range []string{review, strings.Replace(review, "r=3", "r=8", 1), strings.Replace(review, "d=4", "r=4", 1), strings.Replace(review, "右圆", "左圆", 1), strings.Replace(review, "^2", "^3", 1), strings.Replace(review, "①", "②", 1)} {
+		second := first
+		second.RawTranscription = text
+		if got := FrozenSharedBlankPairAgrees(plan, target, first, second); got != (text == review) {
+			t.Errorf("agreement=%v want=%v text=%s", got, text == review, text)
+		}
+	}
+}
+
+func TestSharedBlankPairUsesOnlyCurrentDiagramQuestion(t *testing.T) {
+	const leaf = "将这两个圆按如图①所示放置,涂色部分的面积是( )cm²。"
+	const review = "如下图,有大小两个圆。\n(1) " + `将这两个圆按如图①所示放置,涂色部分的面积是(    )\(\text{cm}^2\)。`
+	target := k12.RecognitionLayoutTargetV2{TargetID: "a", ManifestOrder: 1, SourceNumberPath: []string{"1", "(1)"}}
+	plan := k12.RecognitionLayoutPlanV2{AuthorizedPlanDigest: "plan", ScopeInput: &k12.RecognitionImageScopeInputV1{SharedReviewPolicy: k12.RecognitionSharedReviewWholeGroup}, Scope: &k12.RecognitionImageScopeV1{Dependencies: []k12.RecognitionImageScopeDependencyV1{{ForOrders: []int{1, 2}, Text: "1. 如下图,有大小两个圆。 [r=3 cm; d=4 cm; ① ②]"}}}}
+	first := RecognizedQuestion{Subject: "数学", AnswerState: AnswerStateBlank, RawTranscription: leaf, SourceNumberPath: target.SourceNumberPath, DisplayLabel: "(1)", RecognitionConfidence: float64Ptr(.98)}
+	for _, text := range []string{review, strings.Replace(review, "①", "②", 1), strings.Replace(review, "cm", "dm", 1), strings.Replace(review, "(1)", "(2)", 1), strings.Replace(review, "两个", "三个", 1), review + " (2) " + leaf} {
+		second := first
+		second.RawTranscription = text
+		if got := FrozenSharedBlankPairAgrees(plan, target, first, second); got != (text == review) {
+			t.Errorf("agreement=%v for %s", got, text)
+		}
+		second.OCRSignals = []string{"clipped"}
+		if FrozenSharedBlankPairAgrees(plan, target, first, second) {
+			t.Fatal("risk ignored")
+		}
+	}
+}
+
 func TestGeometrySharedDimensionRowIsBoundToBothQuestions(t *testing.T) {
 	const shared = "如下图，有大小两个圆。\n" + `\(r=3\,\mathrm{cm}\)　\(d=4\,\mathrm{cm}\)　→　①　②`
 	const leaf = "将这两个圆按如图①所示放置，涂色部分的面积是（　　）cm²。"

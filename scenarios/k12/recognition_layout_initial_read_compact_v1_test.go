@@ -6,8 +6,65 @@ import (
 	"errors"
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 )
+
+func TestCompactDiagramScopeCoordinatesAndEmptyGaps(t *testing.T) {
+	const page = `{"format":"initial_read_compact_v1","sections":[],"conditions":[],"targets":[{"number":["1","1"],"label":"(1)","section":null,"shared":[],"region":[0,0,966,416],"kind":"question","question":"如图①放置，涂色面积是（ ）cm²。","subject":"数学","answer_state":"blank","student_answer":"","confidence":0.99,"risks":[],"answer_bbox":null,"ownership":"无作答"}],"scope":{"version":"image_scope_v1","source":"inferred","selected_orders":[1],"basis":"整题","dependencies":[{"for_orders":[1],"region":[180,73,650,280],"text":"r=3 cm d=4 cm"}],"excluded":[]},"gaps":[]}`
+	normal := strings.Replace(strings.Replace(page, `,"gaps":[]`, "", 1), "[180,73,650,280]", `{"x":180,"y":73,"width":650,"height":280}`, 1)
+	want, err := ParseRecognitionImageScopeV1(normal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, input := range []string{page, normal, strings.Replace(page, `,"gaps":[]`, "", 1)} {
+		scope, err := ParseRecognitionImageScopeV1(input)
+		if err != nil || !reflect.DeepEqual(scope, want) {
+			t.Fatalf("scope=%+v err=%v", scope, err)
+		}
+		if entries, err := CanonicalRecognitionLayoutInitialReadEntriesV1(input); err != nil || len(entries) != 1 {
+			t.Fatalf("entries=%d err=%v", len(entries), err)
+		}
+	}
+	// 声明了对应的依赖材料时，重复引用不能生成第二份印刷条件。
+	var root map[string]any
+	if err := json.Unmarshal([]byte(page), &root); err != nil {
+		t.Fatal(err)
+	}
+	original := root["targets"].([]any)[0].(map[string]any)
+	child := func(number string) map[string]any {
+		target := make(map[string]any)
+		for k, v := range original {
+			target[k] = v
+		}
+		target["number"] = []string{"1", number}
+		target["label"] = "(" + number + ")"
+		target["shared"] = []int{0}
+		return target
+	}
+	root["targets"] = []any{child("1"), child("2")}
+	shared := root["scope"].(map[string]any)
+	shared["selected_orders"] = []int{1, 2}
+	dep := shared["dependencies"].([]any)[0].(map[string]any)
+	for _, orders := range [][]int{{1, 2}, {2}, {1}} {
+		dep["for_orders"] = orders
+		data, _ := json.Marshal(root)
+		entries, err := CanonicalRecognitionLayoutInitialReadEntriesV1(string(data))
+		if (err == nil) != (len(orders) == 2) || err == nil && (len(entries) != 2 || bytes.Contains(entries[0], []byte("r=3"))) {
+			t.Fatalf("dependency ownership=%v err=%v", orders, err)
+		}
+	}
+	for _, bad := range []string{"null", "[1,2,null,4]", "[1,2,3]", "[-1,2,3,4]", "[1,2,0,4]", "[1,2,3,4,5]"} {
+		if _, err := CanonicalRecognitionLayoutInitialReadEntriesV1(strings.Replace(page, "[180,73,650,280]", bad, 1)); err == nil {
+			t.Errorf("accepted region %s", bad)
+		}
+	}
+	for _, bad := range []string{`"gaps":null`, `"gaps":[{}]`, `"gaps":[{}],"gaps":[]`, `"gaps":[],"extra":[]`} {
+		if _, err := CanonicalRecognitionLayoutInitialReadEntriesV1(strings.Replace(page, `"gaps":[]`, bad, 1)); err == nil {
+			t.Errorf("accepted %s", bad)
+		}
+	}
+}
 
 func TestCompactInitialReadRecoversOnlyExplicitStandaloneNumber(t *testing.T) {
 	raw, err := os.ReadFile("testdata/initial_read_compact_footer_v1.json")

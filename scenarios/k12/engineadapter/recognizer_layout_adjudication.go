@@ -132,6 +132,9 @@ func (a *RecognizerAdapter) recognizeLayoutAdjudicationV2(ctx context.Context, p
 		return q
 	}
 	questionMatch, answerMatch := usecase.RecognitionSourceReadingsMatchForInitialReadMode(comparison(*initial.question), comparison(*reread.question), plan.InitialReadMode)
+	if !questionMatch && answerMatch && usecase.FrozenSharedBlankPairAgrees(plan, target, *initial.question, *reread.question) {
+		questionMatch = true
+	}
 	// 既定比较规则已消解排版差异时，不再把旧的泛化冲突原因当成第三读授权。
 	sameAnswerText := (initial.question.AnswerState == usecase.AnswerStateBlank && reread.question.AnswerState == usecase.AnswerStateBlank) ||
 		strings.TrimSpace(initial.question.AnswerRawTranscription) == strings.TrimSpace(reread.question.AnswerRawTranscription) ||

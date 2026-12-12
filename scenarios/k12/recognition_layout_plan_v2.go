@@ -317,10 +317,18 @@ func BuildRecognitionLayoutPlanV2(input RecognitionLayoutPlanInputV2) (Recogniti
 		if input.InitialReadMode == RecognitionLayoutManifestWithContentV1 && input.ScopeInput != nil && input.ScopeInput.IncludeSharedReviewRegions &&
 			input.Scope != nil && len(input.Scope.Excluded) == 0 && len(input.Scope.SelectedOrders) == len(input.Targets) {
 			policy := input.ScopeInput.SharedReviewPolicy
-			includeInReview := policy == RecognitionSharedReviewWithBatch || policy == RecognitionSharedReviewSingleView
+			includeInReview := policy == RecognitionSharedReviewWithBatch || policy == RecognitionSharedReviewSingleView || policy == RecognitionSharedReviewWholeGroup
 			for _, dep := range input.Scope.Dependencies {
 				if len(dep.ForOrders) < 2 || !slices.Contains(dep.ForOrders, target.ManifestOrder) {
 					continue
+				}
+				// 同一张短图上所有目标共同引用一份材料时，紧框和材料框可能
+				// 同时来自缩放预览。保留完整像素，仅用原框指认当前题。
+				if policy == RecognitionSharedReviewWholeGroup && len(dep.ForOrders) == len(input.Targets) &&
+					pageBounds.Dy()+2*recognitionLayoutContactPaddingV2 <= recognitionLayoutCompactHeightV1 {
+					target.Region = SourcePixelRegion{Width: pageBounds.Dx(), Height: pageBounds.Dy()}
+					contextRegion = target.Region
+					break
 				}
 				if includeInReview {
 					target.Region = unionRecognitionRegions(target.Region, dep.Region, pageBounds)

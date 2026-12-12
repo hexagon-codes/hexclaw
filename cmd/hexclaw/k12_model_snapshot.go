@@ -12,6 +12,36 @@ import (
 	"github.com/hexagon-codes/hexclaw/storage"
 )
 
+// 仅新图片任务在自动模式下选择供应商明确声明的 thinking 开关。
+// 旧路由不会回填；不改变普通聊天、文字解题或 effort 档位。
+func k12ImageSolveControl(cfg config.LLMConfig, provider, model string) string {
+	if mode := cfg.DefaultReasoningPolicy.Mode; mode != "" && mode != config.ReasoningPolicyModeAuto {
+		return ""
+	}
+	pc, ok := cfg.Providers[provider]
+	if !ok {
+		return ""
+	}
+	support, control := config.ModelReasoningControl(pc, model)
+	if support != config.LLMReasoningSupportSupported || control == nil || control.Dialect != config.LLMReasoningDialectThinking || control.Off == nil {
+		return ""
+	}
+	return config.ModelReasoningControlDigest(pc, model)
+}
+
+// 讲法补全与审计也使用本题的冻结控制合同。只给生成请求声明 JSON，
+// 审计仍返回带 PARENT_GUIDE_AUDITS 前缀的一行原始结果。
+func applyK12GuideControl(ctx context.Context, req *llm.CompletionRequest, generate bool) {
+	snapshot, ok := k12.GradingModelSnapshotFromContext(ctx)
+	if !ok || snapshot.SolveReasoningControlDigest == "" || req.Model != snapshot.Model {
+		return
+	}
+	req.Metadata = map[string]any{"thinking": "off", "expected_reasoning_control_digest": snapshot.SolveReasoningControlDigest}
+	if generate {
+		req.ResponseFormat = &llm.ResponseFormat{Type: "json_object"}
+	}
+}
+
 // resolveK12GradingModelSnapshot 只选择精确文本候选；视觉执行许可由当前成功回执冻结。
 func resolveK12GradingModelSnapshot(
 	router *llmrouter.Selector,

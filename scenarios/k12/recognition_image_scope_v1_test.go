@@ -96,6 +96,54 @@ func TestRecognitionScopeOptionalGapsSurvivePlanRoundTrip(t *testing.T) {
 	}
 }
 
+func TestSharedGroupKeepsPageEdgesOnlyForCompleteShortPage(t *testing.T) {
+	for _, tc := range []struct {
+		name, policy   string
+		height         int
+		partial, whole bool
+	}{
+		{"two labels on scaled preview", RecognitionSharedReviewWholeGroup, 416, false, true},
+		{"only one selected", RecognitionSharedReviewWholeGroup, 416, true, false},
+		{"legacy plan", RecognitionSharedReviewSingleView, 416, false, false},
+		{"tall worksheet", RecognitionSharedReviewWholeGroup, 1120, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var page bytes.Buffer
+			if err := png.Encode(&page, image.NewRGBA(image.Rect(0, 0, 966, tc.height))); err != nil {
+				t.Fatal(err)
+			}
+			input := RecognitionLayoutPlanInputV2{PagePNG: page.Bytes(), Manifest: RecognitionLayoutManifestSuccessV2{InvocationID: "page", ResultDigest: "sha256:" + strings.Repeat("a", 64)},
+				Targets: []RecognitionLayoutManifestTargetV2{
+					{ManifestRef: "manifest_0001", ManifestOrder: 1, Region: SourcePixelRegion{X: 24, Y: 253, Width: 501, Height: 57}},
+					{ManifestRef: "manifest_0002", ManifestOrder: 2, Region: SourcePixelRegion{X: 24, Y: 288, Width: 498, Height: 59}},
+				},
+				RecognitionFormat: RecognitionLayoutCompactV4, InitialReadMode: RecognitionLayoutManifestWithContentV1, EnableSourceAdjudication: true,
+				ScopeInput: &RecognitionImageScopeInputV1{Version: RecognitionImageScopeVersionV1, IncludeSharedReviewRegions: true, SharedReviewPolicy: tc.policy},
+				Scope: &RecognitionImageScopeV1{Version: RecognitionImageScopeVersionV1, Source: "inferred", SelectedOrders: []int{1, 2}, Basis: "shared graphic",
+					Dependencies: []RecognitionImageScopeDependencyV1{{ForOrders: []int{1, 2}, Region: SourcePixelRegion{X: 18, Y: 18, Width: 483, Height: 216}, Text: "r=3 cm d=4 cm"}}}}
+			if tc.partial {
+				input.Scope.SelectedOrders = []int{1}
+				input.Scope.Excluded = []RecognitionImageScopeExclusionV1{{Order: 2, Reason: "only first"}}
+				input.Scope.Dependencies[0].ForOrders = []int{1}
+			}
+			plan, err := BuildRecognitionLayoutPlanV2(input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i, target := range plan.Targets {
+				full := SourcePixelRegion{Width: 966, Height: tc.height}
+				if (target.Region == full) != tc.whole || (*target.AdjudicationRegion == full) != tc.whole ||
+					*target.OriginalRegion != input.Targets[i].Region {
+					t.Fatalf("unexpected crop %+v", target)
+				}
+			}
+			if tc.whole && SharedRecognitionReviewLayout(plan, plan.Targets) == nil {
+				t.Fatal("lost shared review")
+			}
+		})
+	}
+}
+
 func TestIndependentReviewIncludesOnlyReferencedSharedRegionsOfCompleteSelection(t *testing.T) {
 	canvas := image.NewRGBA(image.Rect(0, 0, 960, 420))
 	var pngData bytes.Buffer

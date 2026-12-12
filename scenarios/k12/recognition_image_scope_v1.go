@@ -25,6 +25,7 @@ const RecognitionImageSourceComparisonPolicyV3 = "scoped_transcription_v3"
 const RecognitionSharedReviewByReference = "by_reference_v1"
 const RecognitionSharedReviewWithBatch = "by_reference_v2"
 const RecognitionSharedReviewSingleView = "by_reference_v3"
+const RecognitionSharedReviewWholeGroup = "by_reference_v4"
 const RecognitionCurrentSolveInstruction = "current_message_v1"
 const RecognitionSourceAbsolutePixels = "absolute_pixels_v1"
 
@@ -160,11 +161,60 @@ func RecognitionImageScopeForInputV1(raw string, input *RecognitionImageScopeInp
 	if !exists {
 		return nil, nil
 	}
+	// 特定模型把无缺口的空数组放在根节点。仅接纳没有歧义的空观察，
+	// 不迁移非空缺口，不覆盖 scope 已声明的内容。
+	var format string
+	compact := json.Unmarshal(envelope["format"], &format) == nil && format == RecognitionLayoutInitialReadCompactFormatV1
+	if gaps, ok := envelope["gaps"]; ok {
+		var list []json.RawMessage
+		var fields map[string]json.RawMessage
+		if _, err := recognitionFinalAnswerObjectV1(payload, slices.Collect(maps.Keys(envelope))); err != nil ||
+			!compact || json.Unmarshal(gaps, &list) != nil || list == nil || len(list) != 0 ||
+			json.Unmarshal(data, &fields) != nil || fields["gaps"] != nil {
+			return nil, fmt.Errorf("ambiguous image scope gaps")
+		}
+	}
 	var scope RecognitionImageScopeV1
+	// 仅首读协议允许共享材料沿用目标的 [x,y,width,height]。
+	// 持久化与复核仍使用原有像素矩形和归属校验。
+	wire := struct {
+		*RecognitionImageScopeV1
+		Dependencies []json.RawMessage `json:"dependencies"`
+	}{RecognitionImageScopeV1: &scope}
 	decoder := json.NewDecoder(strings.NewReader(string(data)))
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&scope); err != nil {
+	if err := decoder.Decode(&wire); err != nil {
 		return nil, err
+	}
+	if wire.Dependencies != nil {
+		scope.Dependencies = make([]RecognitionImageScopeDependencyV1, len(wire.Dependencies))
+	}
+	for i, raw := range wire.Dependencies {
+		dep := &scope.Dependencies[i]
+		var fields struct {
+			*RecognitionImageScopeDependencyV1
+			Region json.RawMessage `json:"region"`
+		}
+		fields.RecognitionImageScopeDependencyV1 = dep
+		item := json.NewDecoder(strings.NewReader(string(raw)))
+		item.DisallowUnknownFields()
+		if err := item.Decode(&fields); err != nil {
+			return nil, err
+		}
+		if compact && len(fields.Region) > 0 && fields.Region[0] == '[' {
+			box, err := initialReadCompactRegionV1(fields.Region)
+			if _, keysErr := recognitionFinalAnswerObjectV1(raw, []string{"for_orders", "text", "region"}); keysErr != nil ||
+				err != nil || box.X < 0 || box.Y < 0 || box.Width <= 0 || box.Height <= 0 {
+				return nil, fmt.Errorf("invalid compact dependency region")
+			}
+			dep.Region = box
+			continue
+		}
+		region := json.NewDecoder(strings.NewReader(string(fields.Region)))
+		region.DisallowUnknownFields()
+		if err := region.Decode(&dep.Region); err != nil || string(fields.Region) == "null" {
+			return nil, fmt.Errorf("invalid image scope dependency region")
+		}
 	}
 	if scope.Version != RecognitionImageScopeVersionV1 || (scope.Source != "explicit" && scope.Source != "inferred") || strings.TrimSpace(scope.Basis) == "" || len(scope.SelectedOrders) == 0 {
 		return nil, fmt.Errorf("image scope identity is invalid")
@@ -333,7 +383,7 @@ func inferredNonQuestionExclusions(rawEnvelope json.RawMessage, envelope map[str
 			return nil
 		}
 		// 不提供 section 或 shared 可引用对象；既有解码器同时验证题干、作答和框均为 null。
-		if _, err := expandRecognitionInitialReadCompactTargetV1(fields, index, nil, nil); err != nil {
+		if _, err := expandRecognitionInitialReadCompactTargetV1(fields, index, nil, nil, nil); err != nil {
 			return nil
 		}
 		excluded = append(excluded, RecognitionImageScopeExclusionV1{Order: index + 1, Reason: target.Kind})

@@ -84,6 +84,31 @@ func recognitionInitialObservationProjectionReplayable(content string) bool {
 	return moved
 }
 
+// 两次授权各自绑定所属父任务，不能直接比较授权 ID。只比较发送给模型的
+// 不变输入，仍由当前计划重新分类、验证和结算原响应。
+func sameReviewInputsForRecovery(left, right k12.RecognitionLayoutPlanRuntimeV2, child k12.ModelPhysicalInvocation) bool {
+	find := func(rt k12.RecognitionLayoutPlanRuntimeV2) *k12.RecognitionLayoutReviewBatchAuthorizationV1 {
+		var found *k12.RecognitionLayoutReviewBatchAuthorizationV1
+		for i := range rt.ReviewBatches {
+			b := &rt.ReviewBatches[i]
+			if b.PhysicalUnit != child.PhysicalUnit {
+				continue
+			}
+			if found != nil || rt.AuthorizedPlan == nil || rt.AuthorizedPlan.AuthorizedPlanDigest != b.PlanDigest ||
+				b.ExactSetDigest != child.CandidateExactSetDigest || !validPrefixedSHA256DigestV2(b.ImageDigest) ||
+				!validPrefixedSHA256DigestV2(b.PromptDigest) || b.ImageWidth <= 0 || b.ImageHeight <= 0 || b.RecognitionFormat != k12.RecognitionLayoutCompactV4 ||
+				len(b.OrderedTargetIDs) == 0 || b.ReviewRound != 1 {
+				return nil
+			}
+			found = b
+		}
+		return found
+	}
+	a, b := find(left), find(right)
+	return a != nil && b != nil && a.ImageDigest == b.ImageDigest && a.ImageWidth == b.ImageWidth && a.ImageHeight == b.ImageHeight &&
+		a.RecognitionFormat == b.RecognitionFormat && a.PromptDigest == b.PromptDigest && reflect.DeepEqual(a.OrderedTargetIDs, b.OrderedTargetIDs)
+}
+
 // ReuseSucceededRecognitionPhysicalInvocation 在同任务可恢复失败后复用成功清单、主批次、已授权复核或独立裁决。
 // 读取不可变输入证明后，事务内再次确认当前所有权及成功载荷；不进入模型发送边界。
 func (s *Store) ReuseSucceededRecognitionPhysicalInvocation(
@@ -225,6 +250,15 @@ func (s *Store) ReuseSucceededRecognitionPhysicalInvocation(
 				if err == nil && physicalInvocationResultDigest(content) == source.ResultDigest {
 					_, classified = k12.CompleteRecognitionLayoutBatchJSON(content)
 				}
+			}
+			if !classified && isReview && prior.Status == k12.ModelInvocationReconciled && prior.FailureKind == "reconciled_partial_succeeded" &&
+				sameReviewInputsForRecovery(priorPlan, currentPlan, current) {
+				// 响应已入账、本地提交中断。已有不通过的结算不能当成未结算。
+				var settled bool
+				if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM k12_recognition_layout_batch_settlements WHERE source_physical_invocation_id=?)`, source.PhysicalInvocationID).Scan(&settled); err != nil {
+					return current, false, err
+				}
+				classified = !settled
 			}
 			if !classified {
 				if partial {

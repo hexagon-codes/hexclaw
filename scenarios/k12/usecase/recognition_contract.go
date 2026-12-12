@@ -292,6 +292,7 @@ func scopedMaterialReadingsEquivalent(q RecognizedQuestion, raw string, values [
 		return false
 	}
 	plain := func(value string) string {
+		value = diagramClauseComma.ReplaceAllString(value, "$1，$2")
 		value = strings.NewReplacer(`\\(`, `\(`, `\\)`, `\)`, `\\[`, `\[`, `\\]`, `\]`).Replace(value)
 		value = mathRepeatedTeXCommand.ReplaceAllString(value, `\$1`)
 		if source.SourceComparisonPolicy == k12.RecognitionImageSourceComparisonPolicyV3 {
@@ -443,6 +444,23 @@ func scopedMaterialReadingsEquivalent(q RecognizedQuestion, raw string, values [
 			}
 			value = strings.TrimSpace(strings.TrimPrefix(value, longest))
 		}
+		// 只在同一冻结引句后紧接本题明确的小问指令时分离引句。
+		// 不在任意位置删词，其他题号、图号、数字与单位仍参与比较。
+		if len(q.SourceNumberPath) > 1 && q.AnswerState == AnswerStateBlank {
+			lead, tail, found := strings.Cut(stripReviewMaterialParentNumber(q, value), "。")
+			tail = strings.TrimSpace(tail)
+			if found && lead != "" && tail != "" {
+				for _, material := range source.Materials {
+					parent, labels, complete := strings.Cut(stripReviewMaterialParentNumber(q, strings.TrimSpace(material.Text)), "。")
+					if complete && sharedReferenceMaterial(material) && k12.RecognitionSourceQuestionsEqualV1(plain(parent), lead) {
+						if local := localDiagramInstruction(q, tail, labels); local != "" {
+							value = local
+							break
+						}
+					}
+				}
+			}
+		}
 		value = scopedDiagramQuestionText(q, value)
 		// 首读把印刷编号放在元数据，复读可能再次写入正文；只去掉本题括号编号
 		// 后紧接明确指令词的前缀，不把算式中的括号数或其他题号当作编号。
@@ -507,6 +525,9 @@ func stripPrintedInstructionNumber(q RecognizedQuestion, value string) string {
 	candidate := parentheses.Replace(strings.TrimSpace(value))
 	if strings.HasPrefix(own, "(") && strings.HasSuffix(own, ")") && strings.HasPrefix(candidate, own) {
 		rest := strings.TrimSpace(strings.TrimPrefix(candidate, own))
+		if len(q.SourceNumberPath) > 1 && strings.HasPrefix(rest, "将") && diagramFigureReference.MatchString(rest) {
+			return rest
+		}
 		for _, instruction := range []string{"先求", "再求", "根据", "列式", "计算", "求"} {
 			if strings.HasPrefix(rest, instruction) {
 				return rest

@@ -1958,6 +1958,14 @@ func runServe(configFile, feishuAppID, feishuSecret, telegramToken string, deskt
 			msg.Metadata["provider"] = snapshot.Provider
 			msg.Metadata["model"] = snapshot.Model
 			msg.Metadata["route_snapshot"] = snapshot.Route
+			if digest := snapshot.SolveReasoningControlDigest; digest != "" && !spec.ProgramOnly && spec.Source == "solve" &&
+				(spec.Agent == "solver" || spec.Agent == "verifier" || spec.Agent == "grader") {
+				pc, ok := router.ProviderConfig(snapshot.Provider)
+				if !ok || config.ModelReasoningControlDigest(pc, snapshot.Model) != digest {
+					return engine.SubAgentResult{}, k12.ErrModelCapabilityUnverified
+				}
+				msg.Metadata["thinking"] = "off"
+			}
 		}
 		reply, err := eng.Process(ctx, msg)
 		if err != nil {
@@ -2380,7 +2388,7 @@ Set source only when the material explicitly names a work, title, or another rel
 			}
 			cctx := k12ParentTeachingGuideRequestContext(ctx)
 			temp := 0.2
-			resp, err := provider.Complete(k12NonIdempotentLLMContext(cctx), hexagon.CompletionRequest{
+			req := hexagon.CompletionRequest{
 				Model: model,
 				Messages: []hexagon.Message{
 					{Role: hexagon.RoleSystem, Content: "你是中小学家长辅导助手。只处理用户给出的这一道题及已验算解答，" +
@@ -2392,7 +2400,9 @@ Set source only when the material explicitly names a work, title, or another rel
 					{Role: hexagon.RoleUser, Content: task},
 				},
 				Temperature: &temp,
-			})
+			}
+			applyK12GuideControl(ctx, &req, true)
+			resp, err := provider.Complete(k12NonIdempotentLLMContext(cctx), req)
 			if err != nil {
 				return "", err
 			}
@@ -2413,14 +2423,16 @@ Set source only when the material explicitly names a work, title, or another rel
 			}
 			cctx := k12ParentTeachingGuideRequestContext(ctx)
 			temp := 0.2
-			resp, err := provider.Complete(k12NonIdempotentLLMContext(cctx), hexagon.CompletionRequest{
+			req := hexagon.CompletionRequest{
 				Model: model,
 				Messages: []hexagon.Message{
 					{Role: hexagon.RoleSystem, Content: "Independently audit the supplied parent tutoring guide against its frozen verified solution and curriculum. Check every field required by the supplied task contract, including report_content when required, and all mathematical examples, explanations and checks. Do not rewrite or generate a solution or guide. Output exactly one PARENT_GUIDE_AUDITS line containing the requested JSON array; incorrect, missing or out-of-scope content must not pass."},
 					{Role: hexagon.RoleUser, Content: prompt},
 				},
 				Temperature: &temp,
-			})
+			}
+			applyK12GuideControl(ctx, &req, false)
+			resp, err := provider.Complete(k12NonIdempotentLLMContext(cctx), req)
 			if err != nil {
 				return "", err
 			}
@@ -2789,7 +2801,8 @@ Set source only when the material explicitly names a work, title, or another rel
 						selectionSource = "auto"
 					}
 					providerDisplayName := ""
-					if providerConfig, ok := router.ActiveConfig().Providers[resolved.Provider]; ok {
+					active := router.ActiveConfig()
+					if providerConfig, ok := active.Providers[resolved.Provider]; ok {
 						providerDisplayName = providerConfig.DisplayName
 					}
 					return k12.ImageTaskRouteSnapshot{
@@ -2797,15 +2810,16 @@ Set source only when the material explicitly names a work, title, or another rel
 						Provider:              resolved.Provider, ProviderDisplayName: providerDisplayName,
 						Model: resolved.Model, ModelID: resolved.Model,
 						Route: resolved.Route, Capability: resolved.Capability,
-						ProviderInstanceID:       resolved.ProviderInstanceID,
-						ConfigFingerprint:        resolved.ConfigFingerprint,
-						CapabilityReceiptDigest:  resolved.CapabilityReceiptDigest,
-						ProbePolicyVersion:       resolved.ProbePolicyVersion,
-						RecognizingRequestPolicy: resolved.RecognizingRequestPolicy,
-						SelectionSource:          selectionSource,
-						PolicyVersion:            "image-task-routing-v1",
-						PromptVersion:            "image-task-classifier-v1",
-						TimeoutMS:                resolved.TimeoutMS,
+						ProviderInstanceID:          resolved.ProviderInstanceID,
+						ConfigFingerprint:           resolved.ConfigFingerprint,
+						CapabilityReceiptDigest:     resolved.CapabilityReceiptDigest,
+						ProbePolicyVersion:          resolved.ProbePolicyVersion,
+						RecognizingRequestPolicy:    resolved.RecognizingRequestPolicy,
+						SolveReasoningControlDigest: k12ImageSolveControl(active, resolved.Provider, resolved.Model),
+						SelectionSource:             selectionSource,
+						PolicyVersion:               "image-task-routing-v1",
+						PromptVersion:               "image-task-classifier-v1",
+						TimeoutMS:                   resolved.TimeoutMS,
 					}, nil
 				},
 				ResolveRouteDisplay: func(

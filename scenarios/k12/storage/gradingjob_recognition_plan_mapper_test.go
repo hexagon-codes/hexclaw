@@ -2,10 +2,43 @@ package k12storage
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/hexagon-codes/hexclaw/scenarios/k12"
 )
+
+func TestPartialReviewRecoveryRequiresIdenticalInputs(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("a", 64)
+	child := k12.ModelPhysicalInvocation{PhysicalUnit: "layout_review_batch_0001", CandidateExactSetDigest: digest}
+	runtime := func(plan string) k12.RecognitionLayoutPlanRuntimeV2 {
+		batch := k12.RecognitionLayoutReviewBatchAuthorizationV1{ReviewRound: 1, ExactSetDigest: digest, OrderedTargetIDs: []string{"one", "two"}}
+		batch.PlanDigest, batch.PhysicalUnit, batch.RecognitionFormat = plan, child.PhysicalUnit, k12.RecognitionLayoutCompactV4
+		batch.ImageDigest, batch.PromptDigest, batch.ImageWidth, batch.ImageHeight = digest, digest, 5207, 1111
+		return k12.RecognitionLayoutPlanRuntimeV2{AuthorizedPlan: &k12.RecognitionLayoutPlanV2{AuthorizedPlanDigest: plan}, ReviewBatches: []k12.RecognitionLayoutReviewBatchAuthorizationV1{batch}}
+	}
+	before := runtime("old")
+	if !sameReviewInputsForRecovery(before, runtime("new"), child) {
+		t.Fatal("same authorized input rejected")
+	}
+	for _, mutate := range []func(*k12.RecognitionLayoutReviewBatchAuthorizationV1){
+		func(b *k12.RecognitionLayoutReviewBatchAuthorizationV1) {
+			b.PromptDigest = "sha256:" + strings.Repeat("c", 64)
+		},
+		func(b *k12.RecognitionLayoutReviewBatchAuthorizationV1) {
+			b.ImageDigest = "sha256:" + strings.Repeat("d", 64)
+		},
+		func(b *k12.RecognitionLayoutReviewBatchAuthorizationV1) { b.ImageWidth-- },
+		func(b *k12.RecognitionLayoutReviewBatchAuthorizationV1) { b.OrderedTargetIDs = []string{"two", "one"} },
+		func(b *k12.RecognitionLayoutReviewBatchAuthorizationV1) { b.PlanDigest = "other" },
+	} {
+		after := runtime("new")
+		mutate(&after.ReviewBatches[0])
+		if sameReviewInputsForRecovery(before, after, child) {
+			t.Fatal("changed review authorized")
+		}
+	}
+}
 
 func TestGradingJobBudgetMapperRecognitionPlanVersionCompatibility(t *testing.T) {
 	legacyBudget := struct {
