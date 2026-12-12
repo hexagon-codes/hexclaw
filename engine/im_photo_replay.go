@@ -32,9 +32,14 @@ func (e *ReActEngine) ReplayCompletedIMPhotoReply(ctx context.Context, msg *adap
 	if !ok {
 		return nil, errors.New("scoped IM photo reply reader unavailable")
 	}
-	// 会话沿用原入站的实例名或 ID，请求身份始终绑定接收事件的物理实例。
-	scope := storage.Session{ID: msg.SessionID, UserID: msg.UserID, Platform: identity.Platform, InstanceID: msg.InstanceID, ChatID: msg.ChatID}
+	scope := storage.Session{ID: msg.SessionID, UserID: msg.UserID, Platform: identity.Platform, InstanceID: identity.ID, ChatID: msg.ChatID}
 	records, err := reader.FindIMPhotoReplies(ctx, scope, requestID)
+	// 旧终稿可能按当时的名称保存。只允许按已验证的物理实例事件恢复原终稿，
+	// 不能把旧名称当作普通会话查询或恢复的凭据。
+	if err == nil && len(records) == 0 && msg.InstanceID != identity.ID {
+		scope.InstanceID = msg.InstanceID
+		records, err = reader.FindIMPhotoReplies(ctx, scope, requestID)
+	}
 	if err != nil || len(records) == 0 {
 		return nil, err
 	}

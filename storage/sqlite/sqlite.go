@@ -51,6 +51,7 @@ type Store struct {
 }
 
 type searchCacheKey struct {
+	scope  storage.ConversationScope
 	userID string
 	query  string
 	limit  int
@@ -430,8 +431,7 @@ func cloneSearchResults(results []*storage.SearchResult) []*storage.SearchResult
 	return cloned
 }
 
-func (s *Store) getCachedSearch(userID, query string, limit, offset int) ([]*storage.SearchResult, int, bool) {
-	key := searchCacheKey{userID: userID, query: query, limit: limit, offset: offset}
+func (s *Store) getCachedSearch(key searchCacheKey) ([]*storage.SearchResult, int, bool) {
 	s.searchCacheMu.RLock()
 	entry, ok := s.searchCache[key]
 	s.searchCacheMu.RUnlock()
@@ -441,8 +441,7 @@ func (s *Store) getCachedSearch(userID, query string, limit, offset int) ([]*sto
 	return cloneSearchResults(entry.results), entry.total, true
 }
 
-func (s *Store) cacheSearchResult(userID, query string, limit, offset, total int, results []*storage.SearchResult) {
-	key := searchCacheKey{userID: userID, query: query, limit: limit, offset: offset}
+func (s *Store) cacheSearchResult(key searchCacheKey, total int, results []*storage.SearchResult) {
 	entry := searchCacheEntry{
 		results: cloneSearchResults(results),
 		total:   total,
@@ -1028,6 +1027,9 @@ func (s *Store) SetSessionPersona(ctx context.Context, id, skillName string) err
 	return nil
 }
 
+// 历史召回和显式工具共用同一限制。先限定聊天再排序、计数和分页。
+const conversationSearchFilter = " AND s.platform = ? AND s.instance_id = ? AND s.chat_id = ?"
+
 // SearchMessages 全文搜索消息内容
 //
 // 优先使用 FTS5 全文索引搜索；FTS 不可用或无结果时自动降级为 LIKE 搜索。
@@ -1037,13 +1039,26 @@ func (s *Store) SearchMessages(ctx context.Context, userID, query string, limit,
 	if limit <= 0 {
 		limit = 20
 	}
-	if cached, total, ok := s.getCachedSearch(userID, query, limit, offset); ok {
+	scope, bound := storage.ConversationScopeFromContext(ctx)
+	if bound && (scope.UserID != userID || userID == "" || scope.Platform == "" || scope.InstanceID == "" || scope.ChatID == "") {
+		return nil, 0, nil
+	}
+	key := searchCacheKey{userID: userID, query: query, limit: limit, offset: offset, scope: scope}
+	if cached, total, ok := s.getCachedSearch(key); ok {
 		return cached, total, nil
 	}
 
 	var rows *sql.Rows
 	var err error
-	if s.searchFTSStmt != nil {
+	if bound {
+		rows, err = s.db.QueryContext(ctx,
+			`SELECT `+searchMsgCols+`, s.title, bm25(messages_fts) AS rank
+			 FROM messages_fts JOIN messages m ON m.rowid=messages_fts.rowid
+			 JOIN sessions s ON s.id=m.session_id
+			 WHERE messages_fts MATCH ? AND s.user_id=? AND s.status>=0`+conversationSearchFilter+`
+			 ORDER BY rank LIMIT ? OFFSET ?`,
+			query, userID, scope.Platform, scope.InstanceID, scope.ChatID, limit, offset)
+	} else if s.searchFTSStmt != nil {
 		rows, err = s.searchFTSStmt.QueryContext(ctx, query, userID, limit, offset)
 	} else {
 		rows, err = s.db.QueryContext(ctx,
@@ -1089,21 +1104,29 @@ func (s *Store) SearchMessages(ctx context.Context, userID, query string, limit,
 	}
 	if len(results) == 0 {
 		if countErr == nil && total > 0 {
-			s.cacheSearchResult(userID, query, limit, offset, total, results)
+			s.cacheSearchResult(key, total, results)
 			return results, total, nil
 		}
 		likeResults, likeTotal, likeErr := s.searchMessagesLike(ctx, userID, query, limit, offset)
 		if likeErr == nil {
-			s.cacheSearchResult(userID, query, limit, offset, likeTotal, likeResults)
+			s.cacheSearchResult(key, likeTotal, likeResults)
 		}
 		return likeResults, likeTotal, likeErr
 	}
-	s.cacheSearchResult(userID, query, limit, offset, total, results)
+	s.cacheSearchResult(key, total, results)
 	return results, total, nil
 }
 
 func (s *Store) countFTSMessages(ctx context.Context, userID, query string) (int, error) {
 	var total int
+	if scope, bound := storage.ConversationScopeFromContext(ctx); bound {
+		err := s.db.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM messages_fts JOIN messages m ON m.rowid=messages_fts.rowid
+			 JOIN sessions s ON s.id=m.session_id
+			 WHERE messages_fts MATCH ? AND s.user_id=? AND s.status>=0`+conversationSearchFilter,
+			query, userID, scope.Platform, scope.InstanceID, scope.ChatID).Scan(&total)
+		return total, err
+	}
 	if s.searchFTSCountStmt != nil {
 		if err := s.searchFTSCountStmt.QueryRowContext(ctx, query, userID).Scan(&total); err != nil {
 			return 0, err
@@ -1133,7 +1156,14 @@ func (s *Store) searchMessagesLike(ctx context.Context, userID, query string, li
 		err  error
 	)
 
-	if s.searchLikeStmt != nil {
+	if scope, bound := storage.ConversationScopeFromContext(ctx); bound {
+		rows, err = s.db.QueryContext(ctx,
+			`SELECT `+searchMsgCols+`, s.title, COUNT(*) OVER() AS total_count
+			 FROM messages m JOIN sessions s ON s.id=m.session_id
+			 WHERE m.content LIKE ? ESCAPE '\' AND s.user_id=? AND s.status>=0`+conversationSearchFilter+`
+			 ORDER BY m.created_at DESC LIMIT ? OFFSET ?`,
+			likeQuery, userID, scope.Platform, scope.InstanceID, scope.ChatID, limit, offset)
+	} else if s.searchLikeStmt != nil {
 		rows, err = s.searchLikeStmt.QueryContext(ctx, likeQuery, userID, limit, offset)
 	} else {
 		rows, err = s.db.QueryContext(ctx,

@@ -3,6 +3,7 @@ package builtin
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/hexagon-codes/ai-core/llm"
@@ -117,7 +118,7 @@ func (s *ManageMemorySkill) add(ctx context.Context, args map[string]any) (*skil
 	}
 	subject := strings.TrimSpace(memArgString(args, "subject"))
 	current := memory.ScopeFromContext(ctx)
-	var scope memory.Scope
+	scope := memory.Scope{Conversation: current.Conversation}
 	switch strings.TrimSpace(memArgString(args, "scope")) {
 	case "", "global":
 	case "agent":
@@ -212,7 +213,12 @@ func (s *ManageMemorySkill) resolveTarget(ctx context.Context, args map[string]a
 	if target == "" {
 		return "", false, fmt.Errorf("this action requires `target` (entry id or content substring)")
 	}
-	entries := memory.EntriesForScope(s.fm.ParseEntries(), memory.ScopeFromContext(ctx))
+	current := memory.ScopeFromContext(ctx)
+	entries := memory.EntriesForScope(s.fm.ParseEntries(), current)
+	// 跨会话只读的全局偏好不能被一个机器人的记忆操作改写。
+	entries = slices.DeleteFunc(entries, func(e memory.MemoryEntry) bool {
+		return e.Scope.Conversation != current.Conversation
+	})
 	// 1) 精确 id 命中。
 	for _, e := range entries {
 		if e.ID == target {

@@ -48,6 +48,14 @@ type ctxKey string
 const ctxKeySessionUnlock ctxKey = "session_unlock"
 const ctxKeySessionID ctxKey = "session_id"
 
+func withResolvedSession(ctx context.Context, sess *storage.Session) context.Context {
+	ctx = context.WithValue(ctx, ctxKeySessionID, sess.ID)
+	if sess.Platform == string(adapter.PlatformDingtalk) {
+		ctx = storage.WithConversationScope(ctx, sess)
+	}
+	return ctx
+}
+
 // labelMessageEgress starts an isolated envelope for an interactive request.
 // Solve sub-agents already carry a stricter solve_verify envelope from
 // runSolveAgent; preserving it prevents Process from accidentally downgrading
@@ -1226,7 +1234,7 @@ func (e *ReActEngine) Process(ctx context.Context, msg *adapter.Message) (reply 
 	// Stamp the resolved session ID so the approval gates (PermissionHub
 	// routing, per-session allow/deny) work — it was previously read in three
 	// places but never written, leaving those features dead (BUG-20260613 H1).
-	ctx = context.WithValue(ctx, ctxKeySessionID, sess.ID)
+	ctx = withResolvedSession(ctx, sess)
 
 	// 1.5 Session 锁: 串行化同一会话的并发请求 (对齐 OpenClaw Session Lane)
 	if regeneration == nil {
@@ -2489,7 +2497,7 @@ func (e *ReActEngine) processStream(
 	// Stamp the resolved session ID so the approval gates (PermissionHub
 	// routing, per-session allow/deny) work — it was previously read in three
 	// places but never written, leaving those features dead (BUG-20260613 H1).
-	ctx = context.WithValue(ctx, ctxKeySessionID, sess.ID)
+	ctx = withResolvedSession(ctx, sess)
 
 	// 1.5 Session 锁
 	// unlock 存入 ctx，由 pipeStream/pipeStreamWithTools goroutine 在结束时释放。
@@ -6467,9 +6475,19 @@ func (e *ReActEngine) prepareAgentDefaultSkillContext(msg *adapter.Message) {
 	msg.Metadata[agentDefaultSkillOwnerKey] = cfg.Name
 }
 
+func (e *ReActEngine) withTurnMemoryScope(ctx context.Context, metadata map[string]string) context.Context {
+	scope := e.memoryScopeForMetadata(metadata)
+	if bound, ok := storage.ConversationScopeFromContext(ctx); ok {
+		// 会话可归档或重建，只有相同账号、用户和聊天的长期记忆可延续。
+		key, _ := json.Marshal(bound)
+		scope.Conversation = fmt.Sprintf("%x", sha256.Sum256(key))
+	}
+	return memory.WithScope(ctx, scope)
+}
+
 // 缓存按同次实际正文摘要隔离；准备快照只有真正拼入请求时才成为加载回执。
 func (e *ReActEngine) prepareSkillPromptContext(ctx context.Context, msg *adapter.Message) context.Context {
-	ctx = memory.WithScope(ctx, e.memoryScopeForMetadata(msg.Metadata))
+	ctx = e.withTurnMemoryScope(ctx, msg.Metadata)
 	if options := workflowStepOptions(ctx); options != nil && options.SkillPrompt != nil {
 		delete(msg.Metadata, skillPromptDigestKey)
 		if *options.SkillPrompt != "" {
@@ -6676,7 +6694,7 @@ func (e *ReActEngine) filterInternalRetrievalToolsForPersona(tools []llm.ToolDef
 //
 // 记忆沿用原 <memory-context> 围栏 + escapeMemoryFence 防注入：明确告知模型这是背景资料而非指令。
 func (e *ReActEngine) buildTurnContext(ctx context.Context, metadata map[string]string, kbContext, query string) string {
-	ctx = memory.WithScope(ctx, e.memoryScopeForMetadata(metadata))
+	ctx = e.withTurnMemoryScope(ctx, metadata)
 	var sb strings.Builder
 
 	// 当前时间（每分钟变 → 必须留在当轮，不能进可缓存前缀）

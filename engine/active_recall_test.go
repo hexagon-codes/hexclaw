@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/hexagon-codes/hexclaw/internal/testutil/sqlitefixture"
+	"github.com/hexagon-codes/hexclaw/memory"
 	"github.com/hexagon-codes/hexclaw/skill"
 	"github.com/hexagon-codes/hexclaw/storage"
 )
@@ -34,6 +35,62 @@ func msgResult(title, content string) *storage.SearchResult {
 	return &storage.SearchResult{
 		SessionTitle: title,
 		Message:      &storage.MessageRecord{Role: "user", Content: content, CreatedAt: time.Now()},
+	}
+}
+
+func TestDingTalkScopedHistoryAndMemory(t *testing.T) {
+	ctx := skill.WithAuthenticatedUser(context.Background(), "parent")
+	store, err := sqlitefixture.New(filepath.Join(t.TempDir(), "history.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if err = store.Init(ctx); err != nil {
+		t.Fatal(err)
+	}
+	a := storage.Session{ID: "first", Platform: "dingtalk", InstanceID: "A", ChatID: "child", UserID: "parent"}
+	b, other, web := a, a, a
+	b.ID, b.InstanceID = "second", "B"
+	other.ID, other.ChatID = "another", "other"
+	web.ID, web.Platform = "web", "web"
+	for _, s := range []storage.Session{a, b, other, web} {
+		if err = store.CreateSession(ctx, &s); err != nil {
+			t.Fatal(err)
+		}
+		if err = store.SaveMessage(ctx, &storage.MessageRecord{ID: "m-" + s.ID, SessionID: s.ID, Role: "user", Content: "forecast 今天的天气预报只有这里的标志 " + s.ID, Metadata: "{}"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, q := range []string{"forecast", "天气预报"} {
+		// 先在同一账号预热未限定缓存，再来回交错访问两个机器人。
+		for _, tc := range []struct {
+			s     *storage.Session
+			total int
+		}{{nil, 4}, {&a, 1}, {&b, 1}, {&a, 1}, {&other, 1}, {nil, 4}} {
+			c := ctx
+			if tc.s != nil {
+				c = withResolvedSession(ctx, tc.s)
+			}
+			rows, n, err := store.SearchMessages(c, "parent", q, 1, 0)
+			if err != nil || n != tc.total || len(rows) != 1 || tc.s != nil && rows[0].Message.SessionID != tc.s.ID {
+				t.Fatalf("scope=%+v query=%q rows=%v total=%d error=%v", tc.s, q, rows, n, err)
+			}
+		}
+	}
+	e := &ReActEngine{}
+	aCtx := e.withTurnMemoryScope(withResolvedSession(ctx, &a), nil)
+	bCtx := e.withTurnMemoryScope(withResolvedSession(ctx, &b), nil)
+	ar := NewActiveRecall(store)
+	if out := ar.Prefetch(aCtx, "parent", "天气预报", "", a.ID); out != "" {
+		t.Fatalf("another conversation recalled: %q", out)
+	}
+	aa, bb := memory.ScopeFromContext(aCtx), memory.ScopeFromContext(bCtx)
+	entries := []memory.MemoryEntry{{Scope: aa, Source: "chat_extract"}, {Scope: bb, Source: "ai_managed"}, {Source: "chat_extract"}, {Source: "manual"}}
+	if got := memory.EntriesForScope(entries, aa); len(got) != 2 || !got[0].Scope.Equal(aa) || got[1].Source != "manual" {
+		t.Fatalf("memory from another conversation: %+v", got)
+	}
+	if aa.Matches(memory.Scope{}) || aa.Matches(bb) {
+		t.Fatal("DingTalk scope escaped")
 	}
 }
 

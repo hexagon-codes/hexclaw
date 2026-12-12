@@ -81,6 +81,34 @@ func (s *getSessionErrorStore) GetSession(context.Context, string) (*storage.Ses
 	return nil, s.err
 }
 
+func TestDingTalkConversationOwnership(t *testing.T) {
+	m, _ := newTestManager(t)
+	ctx := context.Background()
+	msg := adapter.Message{Platform: adapter.PlatformDingtalk, InstanceID: "alias", ChatID: "shared", UserID: "parent"}
+	firstCtx := adapter.WithPlatformInstanceIdentity(ctx, "first", "dingtalk")
+	first, err := m.GetOrCreate(firstCtx, &msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondCtx := adapter.WithPlatformInstanceIdentity(ctx, "second", "dingtalk")
+	second, err := m.GetOrCreate(secondCtx, &msg)
+	if err != nil || second.ID == first.ID {
+		t.Fatalf("reused another physical instance: %v", err)
+	}
+	msg.SessionID = first.ID
+	if _, err = m.GetOrCreate(secondCtx, &msg); err == nil {
+		t.Fatal("explicit session escaped instance")
+	}
+	msg.InstanceID = "renamed"
+	if got, err := m.GetOrCreate(firstCtx, &msg); err != nil || got.ID != first.ID {
+		t.Fatalf("same instance lost its session: %v", err)
+	}
+	msg.ChatID = "another"
+	if _, err = m.GetOrCreate(firstCtx, &msg); err == nil {
+		t.Fatal("explicit session escaped chat")
+	}
+}
+
 func TestGetOrCreate_NewSession(t *testing.T) {
 	mgr, _ := newTestManager(t)
 	ctx := context.Background()

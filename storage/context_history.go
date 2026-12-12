@@ -2,6 +2,24 @@ package storage
 
 import "context"
 
+// ConversationScope 由引擎根据已验证的会话生成，不能由搜索参数指定。
+type ConversationScope struct {
+	UserID, Platform, InstanceID, ChatID string
+}
+
+type conversationScopeKey struct{}
+
+func WithConversationScope(ctx context.Context, sess *Session) context.Context {
+	return context.WithValue(ctx, conversationScopeKey{}, ConversationScope{
+		UserID: sess.UserID, Platform: sess.Platform, InstanceID: sess.InstanceID, ChatID: sess.ChatID,
+	})
+}
+
+func ConversationScopeFromContext(ctx context.Context) (ConversationScope, bool) {
+	scope, ok := ctx.Value(conversationScopeKey{}).(ConversationScope)
+	return scope, ok
+}
+
 // ContextHistoryReader 将模型窗口与可回放的原始消息分离，不改变公开历史查询。
 type ContextHistoryReader interface {
 	ListContextMessages(context.Context, string, int, int) ([]*MessageRecord, error)

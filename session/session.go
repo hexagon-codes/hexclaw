@@ -53,12 +53,26 @@ func NewManager(store storage.Store, cfg config.MemoryConfig) *Manager {
 // 如果 sessionID 不为空且存在，返回已有会话。
 // 如果 sessionID 为空或不存在，创建新会话。
 func (m *Manager) GetOrCreate(ctx context.Context, msg *adapter.Message) (*storage.Session, error) {
+	// 路由可按实例名匹配；会话归属只认入站账号，不随显示名复用或漂移。
+	instanceID := msg.InstanceID
+	if msg.Platform == adapter.PlatformDingtalk {
+		if origin, ok := adapter.PlatformInstanceIdentityFromContext(ctx); ok {
+			if origin.Platform != string(msg.Platform) {
+				return nil, fmt.Errorf("DingTalk session origin mismatch")
+			}
+			instanceID = origin.ID
+		}
+	}
 	// 如果消息已有 SessionID，尝试恢复
 	if msg.SessionID != "" {
 		sess, err := m.store.GetSession(ctx, msg.SessionID)
 		if err == nil {
 			if sess.UserID != msg.UserID {
 				return nil, fmt.Errorf("会话 %s 不属于当前用户", msg.SessionID)
+			}
+			if msg.Platform == adapter.PlatformDingtalk && (sess.Platform != string(msg.Platform) ||
+				sess.InstanceID != instanceID || sess.ChatID != msg.ChatID) {
+				return nil, fmt.Errorf("DingTalk conversation does not own this session")
 			}
 			return sess, nil
 		}
@@ -68,8 +82,8 @@ func (m *Manager) GetOrCreate(ctx context.Context, msg *adapter.Message) (*stora
 	}
 
 	// 对 IM/WebSocket 等无显式 SessionID 的场景，按 scope 复用最近会话。
-	if msg.ChatID != "" || msg.InstanceID != "" {
-		sess, err := m.store.FindSessionByScope(ctx, msg.UserID, string(msg.Platform), msg.InstanceID, msg.ChatID)
+	if msg.ChatID != "" || instanceID != "" {
+		sess, err := m.store.FindSessionByScope(ctx, msg.UserID, string(msg.Platform), instanceID, msg.ChatID)
 		if err == nil {
 			return sess, nil
 		}
@@ -88,7 +102,7 @@ func (m *Manager) GetOrCreate(ctx context.Context, msg *adapter.Message) (*stora
 		ID:         sessionID,
 		UserID:     msg.UserID,
 		Platform:   string(msg.Platform),
-		InstanceID: msg.InstanceID,
+		InstanceID: instanceID,
 		ChatID:     msg.ChatID,
 		Title:      generateTitleForMessage(msg),
 		CreatedAt:  time.Now(),
