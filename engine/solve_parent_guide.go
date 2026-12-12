@@ -154,9 +154,23 @@ func decodeSolveGeneration(result SubAgentResult) (SubAgentResult, error) {
 		Schema   string          `json:"schema"`
 		Solution string          `json:"solution"`
 		Guide    json.RawMessage `json:"parent_guide"`
-		// 兼容模型附带的字符串观察；null等同未提供，不能据此构造可信执行回执。
-		ExecutionObservation *string `json:"execution_evidence,omitempty"`
-		RunIDObservation     *string `json:"EXECUTION_RUN_ID,omitempty"`
+		// 旁注只保留在模型原文，不能参与宿主回执选择或评分。
+		ExecutionObservation json.RawMessage `json:"execution_evidence,omitempty"`
+		RunIDObservation     *string         `json:"EXECUTION_RUN_ID,omitempty"`
+		ComputedObservation  *string         `json:"COMPUTED,omitempty"`
+		GuideNote            *string         `json:"parent_guide_note,omitempty"`
+		AlgorithmObservation *struct {
+			Note string `json:"note"`
+		} `json:"algorithm_meta,omitempty"`
+		CheckingObservation json.RawMessage `json:"checking_method,omitempty"`
+		MethodObservation   json.RawMessage `json:"grade_level_method,omitempty"`
+		AnswerObservation   json.RawMessage `json:"answer,omitempty"`
+		TitleObservation    json.RawMessage `json:"short_title,omitempty"`
+		DialogueState       json.RawMessage `json:"dialogue_state,omitempty"`
+		Diagram             json.RawMessage `json:"_diagram,omitempty"`
+	}
+	if !uniqueGuideAuditMembers(json.NewDecoder(strings.NewReader(text))) {
+		return result, fmt.Errorf("solve generation has invalid or repeated members: %w: %w", errSolveGenerationEnvelope, egress.ErrProviderResponseProcessed)
 	}
 	decoder := json.NewDecoder(strings.NewReader(text))
 	decoder.DisallowUnknownFields()
@@ -165,6 +179,71 @@ func decodeSolveGeneration(result SubAgentResult) (SubAgentResult, error) {
 	}
 	if err := decoder.Decode(new(any)); err != io.EOF || !solveTeachingVersionSupported(envelope.Schema) || strings.TrimSpace(envelope.Solution) == "" {
 		return result, fmt.Errorf("solve generation is incomplete: %w: %w", errSolveGenerationEnvelope, egress.ErrProviderResponseProcessed)
+	}
+	// 模型偶尔在完整讲法外附带另一段检查说明。它不能填补或覆盖讲法，
+	// 也不能冒充宿主执行结果。只有正式讲法本身有检查方法时才允许旁注。
+	if envelope.AlgorithmObservation != nil && strings.TrimSpace(envelope.AlgorithmObservation.Note) == "" {
+		return result, fmt.Errorf("empty algorithm note: %w: %w", errSolveGenerationEnvelope, egress.ErrProviderResponseProcessed)
+	}
+	if raw := envelope.ExecutionObservation; len(raw) > 0 {
+		var note *string
+		if json.Unmarshal(raw, &note) != nil {
+			var observation struct {
+				Note     string `json:"note"`
+				Computed string `json:"computed_line"`
+				RunID    string `json:"execution_run_id"`
+			}
+			d := json.NewDecoder(strings.NewReader(string(raw)))
+			d.DisallowUnknownFields()
+			if envelope.Schema != solveWithTeachingReportV2 || d.Decode(&observation) != nil || strings.TrimSpace(observation.Note) == "" ||
+				strings.TrimSpace(observation.RunID) == "" || !strings.HasPrefix(observation.Computed, "COMPUTED: ") {
+				return result, fmt.Errorf("invalid execution observation: %w: %w", errSolveGenerationEnvelope, egress.ErrProviderResponseProcessed)
+			}
+		}
+	}
+	// 无会话状态、无附图的空标记不参与正文。禁止附带会话内容或图像数据。
+	if len(envelope.DialogueState) > 0 || len(envelope.Diagram) > 0 {
+		if envelope.Schema != solveWithTeachingReportV2 || string(envelope.DialogueState) != "null" || string(envelope.Diagram) != `"none"` {
+			return result, fmt.Errorf("invalid solve side data: %w: %w", errSolveGenerationEnvelope, egress.ErrProviderResponseProcessed)
+		}
+	}
+	if len(envelope.CheckingObservation) > 0 || len(envelope.AnswerObservation) > 0 || len(envelope.TitleObservation) > 0 || len(envelope.MethodObservation) > 0 {
+		var guide struct {
+			Method      string `json:"checking_method"`
+			GradeMethod string `json:"grade_level_method"`
+			Answer      string `json:"answer"`
+			Report      struct {
+				Items []struct {
+					Title string `json:"short_title"`
+				} `json:"items"`
+			} `json:"report_content"`
+		}
+		if json.Unmarshal(envelope.Guide, &guide) != nil {
+			return result, fmt.Errorf("invalid observed teaching fields: %w: %w", errSolveGenerationEnvelope, egress.ErrProviderResponseProcessed)
+		}
+		var title string
+		if len(guide.Report.Items) == 1 {
+			title = guide.Report.Items[0].Title
+		}
+		for _, field := range []struct {
+			raw       json.RawMessage
+			canonical string
+			identical bool
+		}{
+			{envelope.CheckingObservation, guide.Method, false},
+			{envelope.MethodObservation, guide.GradeMethod, false},
+			{envelope.AnswerObservation, guide.Answer, true},
+			{envelope.TitleObservation, title, true},
+		} {
+			if len(field.raw) == 0 {
+				continue
+			}
+			var extra string
+			if json.Unmarshal(field.raw, &extra) != nil || strings.TrimSpace(extra) == "" || strings.TrimSpace(field.canonical) == "" ||
+				field.identical && strings.TrimSpace(extra) != strings.TrimSpace(field.canonical) {
+				return result, fmt.Errorf("conflicting observed teaching fields: %w: %w", errSolveGenerationEnvelope, egress.ErrProviderResponseProcessed)
+			}
+		}
 	}
 	result.Output = envelope.Solution
 	result.Generation = &SolveGenerationAttachment{OutputVersion: envelope.Schema, RawResponse: raw, ParentGuideJSON: string(envelope.Guide)}

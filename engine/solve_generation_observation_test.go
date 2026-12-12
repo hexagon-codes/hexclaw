@@ -87,15 +87,43 @@ func TestSolveGenerationExecutionObservationPreservesActualResponseAndTrustedRec
 	}
 }
 
+func TestSolveGenerationProjectionDoesNotTrustExtraFields(t *testing.T) {
+	const raw = `{"schema":"solve_with_teaching_report_v2","solution":"答案：15.7 cm²","parent_guide":{"answer":"15.7 cm²","report_content":{"items":[{"short_title":"涂色部分面积"}]}},"short_title":"涂色部分面积","execution_evidence":{"note":"观察","computed_line":"COMPUTED: 999","execution_run_id":"invented"}}`
+	got, err := decodeSolveGeneration(SubAgentResult{Output: raw})
+	if err != nil || got.Output != "答案：15.7 cm²" || got.Generation.RawResponse != raw || got.ExecutionReceipt != nil ||
+		len(got.ExecutionReceipts) != 0 || strings.Contains(got.Generation.ParentGuideJSON, "999") {
+		t.Fatalf("observation escaped projection: %v", err)
+	}
+	for _, invalid := range []string{strings.Replace(raw, "涂色部分面积", "周长", 1), strings.Replace(raw, `"note":`, `"status":"success","note":`, 1)} {
+		if _, err := decodeSolveGeneration(SubAgentResult{Output: invalid}); !errors.Is(err, errSolveGenerationEnvelope) {
+			t.Fatalf("untrusted field accepted: %v", err)
+		}
+	}
+}
+
 func TestSolveGenerationExecutionObservationKeepsStrictWireFields(t *testing.T) {
 	for _, tc := range []struct {
 		name, extra string
 		want        bool
 	}{
+		{"identical answer only", `,"answer":"2"`, true},
+		{"conflicting answer", `,"answer":"3"`, false},
+		{"missing guide method", `,"checking_method":"unbound"`, false},
+		{"missing grade method", `,"grade_level_method":"unbound"`, false},
+		{"empty side data", `,"dialogue_state":null,"_diagram":"none"`, true},
+		{"conversation injection", `,"dialogue_state":{"message":"other"},"_diagram":"none"`, false},
+		{"diagram injection", `,"dialogue_state":null,"_diagram":"content"`, false},
+		{"algorithm note", `,"algorithm_meta":{"note":"COMPUTED: 9"}`, true},
+		{"algorithm evidence", `,"algorithm_meta":{"note":"x","execution_receipt":{}}`, false},
 		{"absent", "", true},
 		{"string", `,"execution_evidence":"EXECUTION_RUN_ID: observation-only"`, true},
 		{"null is absent", `,"execution_evidence":null`, true},
 		{"run id observation", `,"EXECUTION_RUN_ID":"observation-only"`, true},
+		{"computed is observation only", `,"EXECUTION_RUN_ID":"invented","COMPUTED":"999"`, true},
+		{"computed object", `,"COMPUTED":{}`, false},
+		{"additional note", `,"parent_guide_note":"仅为备注"`, true},
+		{"duplicate guide", `,"parent_guide":{"answer":"3"}`, false},
+		{"conflicting observation", `,"COMPUTED":"1","COMPUTED":"2"`, false},
 		{"null run id observation", `,"EXECUTION_RUN_ID":null`, true},
 		{"run id object", `,"EXECUTION_RUN_ID":{}`, false},
 		{"run id numeric", `,"EXECUTION_RUN_ID":1`, false},

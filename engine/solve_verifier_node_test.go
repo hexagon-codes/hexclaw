@@ -20,6 +20,22 @@ import (
 	"github.com/hexagon-codes/toolkit/os/sandbox"
 )
 
+func TestPhotoVerificationUsesOnlyOwnPrintedUnit(t *testing.T) {
+	const q = "（1）涂色部分的面积是（ ）cm²。"
+	problem := elementarymath.WithPhotoAnswerRequirements(q+elementarymath.PhotoMaterialSeparator+"另有空位（ ）米", q)
+	if same, ok := verificationAnswersEqual(problem, "157/10 cm^2", "15.7"); !ok || !same {
+		t.Fatal("lost printed unit of current blank")
+	}
+	for _, other := range []string{"面积是多少？", "面积是（ ）m²。", "面积是（ ）cm²，周长是（ ）cm。"} {
+		if same, ok := verificationAnswersEqual(other, "157/10 cm^2", "15.7"); same && ok {
+			t.Fatalf("assumed unit for %s", other)
+		}
+	}
+	if same, ok := verificationAnswersEqual(problem, "157/10 cm^2", "15.7 dm²"); same && ok {
+		t.Fatal("replaced explicit unit")
+	}
+}
+
 func TestPhotoMaterialVerificationCountsOnlyCurrentBlanks(t *testing.T) {
 	const material = "大圆半径3厘米，小圆直径4厘米，图①与图②共用这些条件。"
 	for _, tc := range []struct {

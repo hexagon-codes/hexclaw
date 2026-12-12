@@ -13,6 +13,36 @@ import (
 
 var diagramFigureReference = regexp.MustCompile(`(?:按如图|按照图|按图)([①-⑳0-9]+)所示`)
 var diagramNamedDimension = regexp.MustCompile(`^([rRdD])\s*=\s*([0-9]+(?:\.[0-9]+)?)\s*(mm|cm|dm|km|m|毫米|厘米|分米|千米|米)$`)
+
+var diagramClauseComma = regexp.MustCompile(`(\p{Han}),(\p{Han})`)
+var dimensionAnnotation = regexp.MustCompile(`(?:左|右)(?:侧)?圆(?:标注)?\s*([rRdD]\s*=\s*` + diagramMeasure + `)`)
+var restatedDiagramRow = regexp.MustCompile(`^[（(](?:图中)?(?:两|二)个圆分别标注[：:]\s*左圆\s*([rRdD]\s*=\s*` + diagramMeasure + `)[，,]\s*右圆\s*([rRdD]\s*=\s*` + diagramMeasure + `)[）)]$`)
+
+// 引句与图示可能来自同一段冻结材料。只有左右位置、量名、数值和单位
+// 逐项一致的完整标注行可从比较副本分离；没有位置证据时不猜测。
+func localDiagramInstruction(q RecognizedQuestion, tail, frozen string) string {
+	if stripPrintedInstructionNumber(q, tail) != tail {
+		return tail
+	}
+	row, instruction, ok := strings.Cut(tail, "\n")
+	if !ok {
+		return ""
+	}
+	instruction = strings.TrimSpace(instruction)
+	repeated := restatedDiagramRow.FindStringSubmatch(plainDiagramText(row))
+	labels := dimensionAnnotation.FindAllStringSubmatch(plainDiagramText(frozen), -1)
+	if len(repeated) != 3 || len(labels) != 2 || !strings.HasPrefix(labels[0][0], "左") || !strings.HasPrefix(labels[1][0], "右") ||
+		stripPrintedInstructionNumber(q, instruction) == instruction {
+		return ""
+	}
+	for i, label := range labels {
+		if !diagramNamedDimension.MatchString(label[1]) || !k12.RecognitionSourceQuestionsEqualV1(label[1], repeated[i+1]) {
+			return ""
+		}
+	}
+	return instruction
+}
+
 var diagramUnitTypesetting = regexp.MustCompile(`\\(?:mathrm|text)\s*\{\s*(` + elementarymath.UnitPattern() + `)\s*\}`)
 
 // 数量和单位按标注顺序核对，位置描述只用来发现矛盾。

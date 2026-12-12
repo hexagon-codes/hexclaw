@@ -47,7 +47,9 @@ func ValidateSingleProblemReportDraft(draft *TeachingReportContentDraft) error {
 				return invalid()
 			}
 			blocks[block.ID] = true
-			if block.Purpose != "" && block.Purpose != k12.TeachingReportExplanationSupplement && block.Purpose != k12.TeachingReportExplanationPitfall {
+			projected := block.explanation()
+			if projected.Purpose != "" && (strings.TrimSpace(projected.Text) == "" ||
+				projected.Purpose != k12.TeachingReportExplanationSupplement && projected.Purpose != k12.TeachingReportExplanationPitfall) {
 				return invalid()
 			}
 			if block.Table == nil {

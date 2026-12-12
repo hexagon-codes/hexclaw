@@ -6,6 +6,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/hexagon-codes/hexclaw/internal/elementarymath"
 )
 
 const paperProblem = "环保小组用回收的包装纸做纸花，每一朵花需要用 (3)/(8) 张纸。\n\n做 2 朵花需要用多少张纸？"
@@ -199,7 +201,9 @@ $$\frac{3}{8}\times8=\frac{3\times8}{8}=3$$
 			}
 		})
 	}
+	const photoItem = "(2) 将这两个圆按如图②所示放置,涂色部分的面积是(    )cm²。"
 	for _, tc := range []struct{ name, problem, solution, answer string }{
+		{"current-diagram-not-multiple-questions", elementarymath.WithPhotoAnswerRequirements(photoItem+elementarymath.PhotoMaterialSeparator+"1. 如下图，有大小两个圆。r=3 cm d=4 cm ① ②", photoItem), "3.14×(9-4)=15.7。\n答案：15.7 cm²", "15.7 cm²"},
 		{"single-target-actual-inline-number", `环保小组用回收的包装纸做纸花，做一朵花需要用 $\frac{3}{8}$ 张纸。（1）做 2 朵花需要用多少张纸？`, "3/8×2=6/8=3/4。\n答案：3/4张纸", "3/4张纸"},
 		{"single-target-actual-leading-number", "（2）做 8 朵花需要用多少张纸？", "3/8×8=24/8=3。\n答案：3张纸", "3张纸"},
 	} {

@@ -14,6 +14,9 @@ func (a *SolveAdapter) FreezeReportSolveTeachingContext(ctx context.Context, sub
 		return "", nil, err
 	}
 	contract = strings.Replace(contract, "exactly seven fields:", "the seven existing fields and report_content:", 1)
+	if subject == "数学" {
+		contract += "\n图形题先核对每个标注表示的量与单位，再说明面积相加、相减或割补成立的条件。区别图上的摆放方式和计算必需的条件，不能把示意图中的特殊位置当成必要条件。例如一个图形完全在另一个图形内，去掉内图形后剩余面积等于面积差，与是否同心无关。单个数量空的最终答案和 answer 只写同一套结果及单位，取值依据和其他等价表示放在解题步骤中。\n"
+	}
 	return contract + teachingReportJointContract, receipts, nil
 }
 

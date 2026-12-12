@@ -111,6 +111,17 @@ func TestReportDraftAcceptsEmptyOptionalFieldsButRejectsTwoValues(t *testing.T) 
 	if err = ValidateSingleProblemReportDraft(&restored); err != nil {
 		t.Fatalf("host serialization rejected a valid mathematical value: %v", err)
 	}
+	block := &restored.Sections[0].Blocks[0]
+	block.Purpose = k12.TeachingReportExplanationSupplement
+	equation := block.explanation()
+	if ValidateSingleProblemReportDraft(&restored) != nil || equation.Purpose != "" || equation.LaTeX != block.LaTeX || block.Purpose != k12.TeachingReportExplanationSupplement {
+		t.Fatal("supplement lost its original equation")
+	}
+	block.Purpose = k12.TeachingReportExplanationPitfall
+	if ValidateSingleProblemReportDraft(&restored) == nil {
+		t.Fatal("pitfall without explanation accepted")
+	}
+	block.Purpose = ""
 	restored.Items[0].Answers[0].Text = "a second answer"
 	if ValidateSingleProblemReportDraft(&restored) == nil {
 		t.Fatal("two nonempty representations were accepted")

@@ -351,7 +351,12 @@ func (o *SolveSkill) Execute(ctx context.Context, args map[string]any) (*skill.R
 	complexityProblem := problem
 	if solveTeachingVersionSupported(outputVersion) {
 		// 联合讲法已限定当前评估目标；唯一编号可位于共享条件之后，只从复杂度副本排除。
-		complexityProblem = complexityProblemStem(problem)
+		complexityProblem = complexityProblemStem(elementarymath.PhotoVerificationFor(ctx, problem))
+		// 图号标识图中位置，不是另一道设问。只处理当前单个图示引用；
+		// 多图、多问和明确要求的方法仍按原始复杂度规则判定。
+		if references := triageFigureReference.FindAllStringIndex(complexityProblem, -1); len(references) == 1 {
+			complexityProblem = triageFigureReference.ReplaceAllString(complexityProblem, "图示")
+		}
 		markerInput := complexityMathMarkerInput(complexityProblem)
 		if markers := triageMultiPart.FindAllStringIndex(markerInput, -1); len(markers) == 1 {
 			complexityProblem = markerInput[:markers[0][0]] + markerInput[markers[0][1]:]
@@ -1818,6 +1823,8 @@ const (
 
 // triageMultiPart 粗判多问（①②③ / (1)(2) /（一）（二）/ 1. … 2. …）。
 var triageMultiPart = regexp.MustCompile(`[①②③④⑤⑥]|[(（][1-9一二三四][)）]`)
+
+var triageFigureReference = regexp.MustCompile(`图\s*[①-⑳]\s*所示`)
 
 // 数字算术表达式后面的括号分母是数学表示，不能当作另一道子题编号。
 var triageExpressionFractionDenominatorRe = regexp.MustCompile(`(\([0-9+\-×xX*/÷^.\s]+\)|[0-9]+)\s*/\s*\(([0-9]+)\)`)

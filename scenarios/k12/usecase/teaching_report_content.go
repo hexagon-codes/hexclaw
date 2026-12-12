@@ -62,6 +62,16 @@ type TeachingReportDraftBlock struct {
 	Purpose    k12.TeachingReportExplanationPurpose `json:"purpose,omitempty"`
 }
 
+// 文字的“补充”样式不能覆盖独立算式的载体。只去掉这项无效样式，
+// 不改公式、题目归属或原始讲法。“易错”提示必须带文字，不能静默丢弃。
+func (b TeachingReportDraftBlock) explanation() k12.TeachingReportExplanationBlock {
+	purpose := b.Purpose
+	if purpose == k12.TeachingReportExplanationSupplement && b.Table == nil && b.Text == "" && strings.TrimSpace(b.LaTeX) != "" {
+		purpose = ""
+	}
+	return k12.TeachingReportExplanationBlock{ID: b.ID, Text: b.Text, LaTeX: b.LaTeX, Table: b.Table, Purpose: purpose}
+}
+
 type TeachingReportDraftMethod struct {
 	Name        string   `json:"name"`
 	Description string   `json:"description"`
@@ -157,7 +167,7 @@ func AssembleTeachingReportContent(req TeachingReportContentRequest, draft Teach
 			if len(block.ProblemIDs) == 0 {
 				return invalid("explanation block has no source problem")
 			}
-			value := k12.TeachingReportExplanationBlock{ID: block.ID, Text: block.Text, LaTeX: block.LaTeX, Table: block.Table, Purpose: block.Purpose}
+			value := block.explanation()
 			for _, id := range block.ProblemIDs {
 				if !allowed[id] {
 					return invalid("explanation block is outside its section sources")

@@ -169,6 +169,17 @@ var referenceTypesetWorkLine = regexp.MustCompile(`((?:列式|算式)[：:])[ \t
 // FrozenSharedBlankReadingsAgree 比较已独立核实完整作答区域的三次读数。
 // 只投影当前小问实际归属的共享材料，原题、学生作答和每份物理观察均保持原样。
 func FrozenSharedBlankReadingsAgree(plan k12.RecognitionLayoutPlanV2, target k12.RecognitionLayoutTargetV2, readings [3]RecognizedQuestion) bool {
+	return sharedBlankAgreement(plan, target, readings[:])
+}
+
+// FrozenSharedBlankPairAgrees 在两次独立观察一致时直接沿用复读，
+// 仍需原题号、清晰空白、共同材料且无来源风险。
+func FrozenSharedBlankPairAgrees(plan k12.RecognitionLayoutPlanV2, target k12.RecognitionLayoutTargetV2, first, review RecognizedQuestion) bool {
+	return plan.ScopeInput != nil && plan.ScopeInput.SharedReviewPolicy == k12.RecognitionSharedReviewWholeGroup &&
+		sharedBlankAgreement(plan, target, []RecognizedQuestion{first, review})
+}
+
+func sharedBlankAgreement(plan k12.RecognitionLayoutPlanV2, target k12.RecognitionLayoutTargetV2, readings []RecognizedQuestion) bool {
 	if plan.Scope == nil || plan.AuthorizedPlanDigest == "" || target.TargetID == "" || len(target.SourceNumberPath) < 2 ||
 		slices.ContainsFunc(plan.Scope.Gaps, func(gap k12.RecognitionImageSourceGapV1) bool { return gap.Order == target.ManifestOrder }) {
 		return false
@@ -199,7 +210,7 @@ func FrozenSharedBlankReadingsAgree(plan k12.RecognitionLayoutPlanV2, target k12
 		texts = append(texts, q.RawTranscription)
 		readings[i] = q
 	}
-	return k12.RecognitionFinalAnswerQuestionSourcesMatchV1(texts[:2], texts[2]) ||
+	return len(texts) == 3 && k12.RecognitionFinalAnswerQuestionSourcesMatchV1(texts[:2], texts[2]) ||
 		scopedMaterialReadingsEquivalent(readings[0], texts[0], texts)
 }
 

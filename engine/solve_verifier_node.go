@@ -305,11 +305,18 @@ func verificationAnswersEqual(problem, computed, candidate string) (equal, compa
 	}
 	left, leftOK := completeVerificationQuantity(computed)
 	right, rightOK := completeVerificationQuantity(candidate)
+	// “份是……”等连写沿用原题的专用印刷标记，不要求量词后存在分隔符。
 	if leftOK && rightOK && left.unit == "份" && right.unit == "" {
 		slots := verificationBlankSlotRe.FindAllStringIndex(problem, -1)
 		if len(slots) == 1 && verificationPartSlotRe.MatchString(problem[slots[0][0]:]) {
 			candidate = right.value + "份"
 		}
+	}
+	// 仅在当前题唯一空位后印有同一单位、且独立程序实际给出了该单位时，
+	// 允许填写值省略它。显式异单位、多空或没有印刷单位的题仍走原核对。
+	if leftOK && rightOK && left.unit != "" && left.unit != "份" && right.unit == "" && left.unit == printedQuantitySlotUnit(problem) {
+		right.unit = left.unit
+		return quantitiesEqual(left, right), true
 	}
 	if leftValues, leftNumeric := numberSet(computed); leftNumeric {
 		if rightValues, rightNumeric := numberSet(candidate); rightNumeric {
