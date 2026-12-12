@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/hexagon-codes/toolkit/util/logger"
@@ -40,21 +41,48 @@ func newK12TutorIdentityPolicy(
 	return &k12TutorIdentityPolicy{router: router, store: store}
 }
 
+// 纯状态追问只查原回执，不从模型历史猜指代，也不触发任何重试。
+var photoNoticeQuestion = regexp.MustCompile(`^(?:请问)?(?:刚才|上次|这次|本次)?(?:这张|那张)?(?:图片|照片|作业|这道题)?(?:处理)?(?:结果)?(?:(?:为啥|为什么|怎么)(?:还是|还|会|显示|一直|说)*(?:暂未|未|没有|没|不能|无法)确认|(?:暂未|未|没有|没)确认(?:是什么意思|是什么原因|怎么回事|什么意思)?|处理好了吗|处理完了吗|有结果了吗|进度怎么样了)(?:呢|呀|啊)?$`)
+
+func isPhotoNoticeQuestion(text string) bool {
+	return photoNoticeQuestion.MatchString(strings.TrimRight(strings.Join(strings.Fields(text), ""), "？?！!。…"))
+}
+
+func k12PhotoNoticeExplanation(locale, stage string) string {
+	if stage == "" {
+		return "目前无法把这条追问对应到唯一一条仍未确认的图片任务。可以引用当时的提示查询，无需重发图片。"
+	}
+	var prefix string
+	switch stage {
+	case k12.GradingStageRecognizing:
+		prefix = "图片已收到。识题请求已发出，但没有收到可确认的识题结果，所以还没进入解题。"
+	case k12.GradingStageAssessing:
+		prefix = "图片已识别，但解题或批改请求还没有可确认的结果。"
+	default:
+		return k12DingtalkPhotoStatusText(locale, "outcome_unknown")
+	}
+	return prefix + "原任务已保留，为避免重复处理，系统没有再次提交。你无需重发图片。"
+}
+
 // ProcessDingtalkFollowup 在聊天模型之前完成明确引用的只读查询，单题讲解仍交给原入口。
 func (p *k12TutorIdentityPolicy) ProcessDingtalkFollowup(ctx context.Context, msg *adapter.Message, process func(context.Context, *adapter.Message) (*adapter.Reply, error)) (*adapter.Reply, error) {
 	if p == nil || p.followup == nil {
 		return process(ctx, msg)
 	}
-	routeMessage := msg
-	if msg != nil && msg.Platform == adapter.PlatformDingtalk && p.resolveInstanceID != nil {
-		if instanceID, err := p.resolveInstanceID(string(msg.Platform), msg.InstanceID); err == nil && instanceID != "" {
-			// 适配器提供实例名；来源记录和当前绑定采用运行实例的稳定 ID。
-			normalized := *msg
-			normalized.InstanceID = instanceID
-			routeMessage = &normalized
+	if msg == nil || msg.Platform != adapter.PlatformDingtalk || msg.Metadata["conversation_type"] == "2" {
+		return process(ctx, msg)
+	}
+	// 保留旧名称用于匹配路由，将收件、引用和追问绑定到同一物理账号。
+	alias := msg.InstanceID
+	canonical := *msg
+	if origin, ok := adapter.PlatformInstanceIdentityFromContext(ctx); ok && origin.Platform == string(msg.Platform) {
+		canonical.InstanceID = origin.ID
+	} else if p.resolveInstanceID != nil {
+		if id, err := p.resolveInstanceID(string(msg.Platform), alias); err == nil && id != "" {
+			canonical.InstanceID = id
 		}
 	}
-	routed, routeMessage := lookupK12DingtalkTutorRoute(routeMessage, msg, p.router)
+	routed, routeMessage := lookupK12DingtalkTutorRoute(&canonical, msg, p.router)
 	if routed == nil {
 		return process(ctx, msg)
 	}
@@ -63,9 +91,27 @@ func (p *k12TutorIdentityPolicy) ProcessDingtalkFollowup(ctx context.Context, ms
 	if locale == "" {
 		locale = "zh-CN"
 	}
+	if p.followup.Records != nil && len(msg.Attachments) == 0 && msg.Metadata["quoted_homework_id"] == "" &&
+		msg.Metadata["quoted_homework_ambiguous"] != "true" && isPhotoNoticeQuestion(msg.Content) {
+		receipt := k12storage.InboundPhotoReceipt{
+			OwnerScope: usecase.DefaultLocalOwnerScope, AgentName: routed.AgentConfig.Name, BindingID: stableBindingID(*routed.Rule),
+			Identity: k12storage.InboundPhotoIdentity{Platform: string(msg.Platform), InstanceID: canonical.InstanceID, ChatID: msg.ChatID},
+		}
+		stage, err := p.followup.Records.UnconfirmedPhotoStage(ctx, receipt, msg.UserID, alias, strings.TrimSpace(msg.ReplyTo))
+		if err != nil {
+			return nil, err
+		}
+		if stage != "" || strings.Contains(strings.Join(strings.Fields(msg.Content), ""), "确认") || msg.ReplyTo != "" {
+			message, err := canonicalIMChannelMessage(messagecontent.ProducerK12, locale, k12PhotoNoticeExplanation(locale, stage), nil, string(msg.Platform))
+			if err != nil {
+				return nil, err
+			}
+			return adapterReplyFromChannelMessage(message), nil
+		}
+	}
 	result, err := p.followup.ResolveTutorFollowup(ctx, usecase.TutorFollowupInput{
 		OwnerScope: usecase.DefaultLocalOwnerScope, AgentName: routed.AgentConfig.Name,
-		ConversationKey: k12storage.TutorConversationKey(string(msg.Platform), msg.InstanceID, msg.ChatID),
+		ConversationKey: k12storage.TutorConversationKey(string(msg.Platform), canonical.InstanceID, msg.ChatID),
 		MessageID:       msg.ID, ReplyTo: msg.ReplyTo, Query: msg.Content,
 		HasAttachments: len(msg.Attachments) > 0, Locale: locale,
 		QuotedHomeworkID: msg.Metadata["quoted_homework_id"], QuotedHomeworkAmbiguous: msg.Metadata["quoted_homework_ambiguous"] == "true",
@@ -164,7 +210,11 @@ func (p *k12TutorIdentityPolicy) CompileTerminalDirective(
 	conversation := k12storage.TutorConversationKey("desktop", "", msg.SessionID)
 	sessionID := msg.SessionID
 	if msg.Platform == adapter.PlatformDingtalk {
-		conversation = k12storage.TutorConversationKey(string(msg.Platform), msg.InstanceID, msg.ChatID)
+		instanceID := msg.InstanceID
+		if origin, ok := adapter.PlatformInstanceIdentityFromContext(ctx); ok && origin.Platform == string(msg.Platform) {
+			instanceID = origin.ID
+		}
+		conversation = k12storage.TutorConversationKey(string(msg.Platform), instanceID, msg.ChatID)
 		sessionID = ""
 	}
 	contextText, err := p.followup.TutorFollowupDirective(ctx, usecase.TutorFollowupInput{

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"path/filepath"
 	"strings"
@@ -82,6 +83,72 @@ func tutorQuoteEntryFixture(t *testing.T, s *k12storage.Store) {
 	if _, err := s.DB().Exec(`UPDATE k12_image_task_invocations SET status='succeeded',result_digest='sha256:title',result_json=? WHERE invocation_id='quote-classify'`, `{"WorkTitleCandidate":{"value":"五升六数学《暑假作业》每日一练 Day5","source":"image_vision","confidence":0.99,"evidence_ref":"asset_index:0#试卷顶部标题区域"}}`); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// 按已送达的状态通知关联原任务。仅使用查询列，避免构造模型输出或发出渠道消息。
+func TestK12DingTalkUnconfirmedPhotoFollowup(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	run := func(stmt string) {
+		t.Helper()
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run(`CREATE TABLE im_photo_intakes(platform,instance_id,chat_id,sender_id,provider_message_id,route_json,page_count,received_at_ms);
+	CREATE TABLE k12_im_inbound_receipts(receipt_id,platform,instance_id,chat_id,provider_message_id,owner_scope,agent_name,binding_id,page_count);
+	CREATE TABLE k12_im_inbound_pages(receipt_id,source_receipt_id);
+	CREATE TABLE k12_im_inbound_dispatches(receipt_id,image_task_id,final_artifact_id);
+	CREATE TABLE k12_delivery_receipts(agent_name,binding_id,platform,instance_id,chat_id,object_kind,object_id,status,part_kind,updated_at,external_message_id);
+	CREATE TABLE k12_homework_submissions(dispatch_id,agent_name,grading_job_id);
+	CREATE TABLE k12_grading_jobs(record_id,agent_name,status,failure_kind,failed_stage);
+	CREATE TABLE sessions(id,user_id,platform,instance_id,chat_id);
+	CREATE TABLE messages(session_id,role,created_at DATETIME);
+	INSERT INTO im_photo_intakes VALUES('dingtalk','bot-1','parent','parent','photo','{"AgentName":"child-tutor","BindingID":"agent-rule:43"}',1,110000);
+	INSERT INTO k12_im_inbound_receipts VALUES('source','dingtalk','bot-1','parent','photo','desktop-user','child-tutor','agent-rule:43',1);
+	INSERT INTO k12_im_inbound_pages VALUES('page','source');
+	INSERT INTO k12_im_inbound_dispatches VALUES('page','task','');
+	INSERT INTO k12_homework_submissions VALUES('task','child-tutor','job');
+	INSERT INTO k12_grading_jobs VALUES('job','child-tutor','outcome_unknown','provider_outcome_unknown','recognizing');
+	INSERT INTO k12_delivery_receipts VALUES('child-tutor','agent-rule:43','dingtalk','bot-1','parent','dingtalk_photo_status_notice','page:outcome_unknown','delivered','markdown',120,'notice');
+	INSERT INTO sessions VALUES('sid','parent','dingtalk','Family Tutor','parent');
+	INSERT INTO messages VALUES('sid','assistant','1970-01-01 00:01:30+00:00');`)
+	r := k12PhotoTestRouter(t, true, k12TutorScenario)
+	cfg, _ := r.GetAgent("child-tutor")
+	r.LoadAll([]agentrouter.AgentConfig{*cfg}, "child-tutor", []agentrouter.Rule{{ID: 43, Platform: "dingtalk", InstanceID: "Family Tutor", ChatID: "parent", AgentName: "child-tutor"}})
+	p := newK12TutorIdentityPolicy(r, nil)
+	p.followup = &usecase.Deps{Records: k12storage.NewStore(db, nil)}
+	check := func(instance, sender, text, quote, want string) {
+		t.Helper()
+		ctx := adapter.WithPlatformInstanceIdentity(t.Context(), instance, "dingtalk")
+		msg := &adapter.Message{ID: "q", Platform: adapter.PlatformDingtalk, InstanceID: "Family Tutor", ChatID: "parent", UserID: sender, Content: text, ReplyTo: quote}
+		res, err := p.ProcessDingtalkFollowup(ctx, msg, func(context.Context, *adapter.Message) (*adapter.Reply, error) {
+			return &adapter.Reply{Content: "ordinary"}, nil
+		})
+		if err != nil || res == nil || !strings.Contains(res.Content, want) {
+			t.Fatalf("%s %s want %q result=%+v err=%v", text, quote, want, res, err)
+		}
+	}
+	const unknown = "为什么未确认？"
+	check("bot-1", "parent", unknown, "", "识题请求")
+	check("bot-1", "parent", "这次图片处理结果为什么还没确认？", "", "识题请求")
+	check("bot-1", "parent", "杭州的天气为什么还没确认？", "", "ordinary")
+	check("bot-1", "other", unknown, "", "无法把")
+	check("bot-2", "parent", unknown, "", "无法把")
+	check("bot-1", "parent", unknown, "bad-reference", "无法把")
+	run(`INSERT INTO messages VALUES('sid','user','1970-01-01 00:02:30+00:00')`)
+	check("bot-1", "parent", unknown, "", "无法把")
+	check("bot-1", "parent", unknown, "notice", "识题请求")
+	run(`DELETE FROM messages;INSERT INTO im_photo_intakes SELECT platform,instance_id,chat_id,sender_id,'new',route_json,2,160000 FROM im_photo_intakes`)
+	check("bot-1", "parent", unknown, "", "无法把")
+	run(`UPDATE k12_grading_jobs SET failed_stage='assessing',failure_kind='item_invocation_outcome_unknown'`)
+	check("bot-1", "parent", unknown, "photo", "图片已识别")
+	run(`UPDATE k12_grading_jobs SET status='completed'`)
+	check("bot-1", "parent", unknown, "notice", "无法把")
 }
 
 func TestK12TutorQuoteEntryStopsUnmatchedAndIdentityBeforeProvider(t *testing.T) {

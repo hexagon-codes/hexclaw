@@ -44,6 +44,79 @@ func scanTutorContext(row rowScanner) (TutorContextRef, error) {
 	return ref, err
 }
 
+// UnconfirmedPhotoStage 只读已经送达的未确认通知与仍未确认的原任务。
+// 未引用时先确定最近的收件再校验状态，不能跳过较新的作业去找旧失败。
+func (s *Store) UnconfirmedPhotoStage(ctx context.Context, receipt InboundPhotoReceipt, sender, alias, replyTo string) (string, error) {
+	id := receipt.Identity
+	if id.Platform != "dingtalk" || id.InstanceID == "" || id.ChatID == "" || sender == "" ||
+		receipt.AgentName == "" || receipt.OwnerScope == "" || receipt.BindingID == "" {
+		return "", nil
+	}
+	const query = `WITH inbox AS (
+		SELECT i.provider_message_id, i.received_at_ms, i.route_json, i.page_count,
+			dense_rank() OVER (ORDER BY i.received_at_ms DESC) AS recency,
+			count(*) OVER (PARTITION BY i.received_at_ms) AS ties
+		FROM im_photo_intakes i
+		WHERE i.platform=?1 AND i.instance_id=?2 AND i.chat_id=?3 AND i.sender_id=?4
+	)
+	SELECT j.failed_stage, dr.updated_at
+	FROM inbox i JOIN k12_im_inbound_receipts r
+		ON r.platform=?1 AND r.instance_id=?2 AND r.chat_id=?3 AND r.provider_message_id=i.provider_message_id
+	JOIN k12_im_inbound_pages p ON p.source_receipt_id=r.receipt_id
+	JOIN k12_im_inbound_dispatches d ON d.receipt_id=p.receipt_id
+	JOIN k12_delivery_receipts dr ON dr.agent_name=r.agent_name AND dr.binding_id=r.binding_id
+		AND dr.platform=r.platform AND dr.instance_id=r.instance_id AND dr.chat_id=r.chat_id
+		AND dr.object_kind='dingtalk_photo_status_notice' AND dr.object_id=p.receipt_id||':outcome_unknown'
+		AND dr.status='delivered' AND dr.part_kind='markdown'
+	JOIN k12_homework_submissions h ON h.agent_name=r.agent_name AND h.dispatch_id=d.image_task_id
+	JOIN k12_grading_jobs j ON j.agent_name=h.agent_name AND j.record_id=h.grading_job_id
+	WHERE r.owner_scope=?5 AND r.agent_name=?6 AND r.binding_id=?7 AND r.page_count=i.page_count
+		AND json_extract(i.route_json,'$.AgentName')=r.agent_name AND json_extract(i.route_json,'$.BindingID')=r.binding_id
+		AND d.final_artifact_id='' AND j.status='outcome_unknown'
+		AND (j.failure_kind='provider_outcome_unknown' OR
+			(j.failed_stage='assessing' AND j.failure_kind='item_invocation_outcome_unknown'))
+		AND ((?8='' AND i.recency=1 AND i.ties=1 AND i.page_count=1)
+		  OR (?8<>'' AND (dr.external_message_id=?8 OR (i.page_count=1 AND r.provider_message_id=?8))))
+	LIMIT 2`
+	// 通知、任务与普通会话在同一读快照上判定，避免并发新图切换来源。
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx, query, id.Platform, id.InstanceID, id.ChatID, sender, receipt.OwnerScope, receipt.AgentName, receipt.BindingID, replyTo)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	var stage string
+	var sent int64
+	if !rows.Next() {
+		return "", rows.Err()
+	}
+	if err = rows.Scan(&stage, &sent); err != nil {
+		return "", err
+	}
+	if rows.Next() || rows.Err() != nil {
+		return "", rows.Err()
+	}
+	if replyTo == "" {
+		// 普通聊天晚于图片通知时，裸追问没有可靠指向。旧会话名仅用于否决，
+		// 不能作为选中作业的正证据。
+		var last time.Time
+		err = tx.QueryRowContext(ctx, `SELECT m.created_at FROM messages m JOIN sessions s ON s.id=m.session_id
+			WHERE s.user_id=? AND s.platform=? AND s.instance_id IN (?,?) AND s.chat_id=? AND m.role IN ('user','assistant')
+			ORDER BY m.created_at DESC LIMIT 1`, sender, id.Platform, id.InstanceID, alias, id.ChatID).Scan(&last)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return "", err
+		}
+		if last.Unix() >= sent {
+			return "", nil
+		}
+	}
+	return stage, nil
+}
+
 // TutorSourceIdentity 只投影已存在的任务入站身份，不从展示文本猜测消息或 owner。
 func (s *Store) TutorSourceIdentity(ctx context.Context, dispatch k12.ImageTaskDispatch) (TutorContextRef, error) {
 	return tutorSourceIdentityVia(ctx, s.db, dispatch)
