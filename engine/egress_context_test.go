@@ -20,6 +20,34 @@ type egressCaptureProvider struct {
 	messages [][]llm.Message
 }
 
+func TestHistoryToolsRespectCurrentCloudEnvelope(t *testing.T) {
+	tools := []llm.ToolDefinition{
+		llm.NewToolDefinition("session_search", "history", &llm.Schema{Type: "object"}),
+		llm.NewToolDefinition("web_search", "web", &llm.Schema{Type: "object"}),
+	}
+	for _, tc := range []struct {
+		local, enabled bool
+		count          int
+	}{{true, false, 2}, {false, false, 1}, {false, true, 2}} {
+		ctx := withProviderLocality(egress.WithRequest(t.Context(), egress.PurposeGeneralChat, "turn", egress.ClassGeneral), tc.local)
+		if tc.enabled {
+			egress.EnableChatMemory(ctx)
+		}
+		got := chatHistoryToolsForEgress(ctx, tools)
+		if len(got) != tc.count || len(tools) != 2 || got[len(got)-1].Function.Name != "web_search" {
+			t.Fatalf("local=%v enabled=%v tools=%v", tc.local, tc.enabled, got)
+		}
+		if !tc.local && !tc.enabled {
+			reqs, _ := egress.RequestsFromContext(ctx)
+			req := reqs[0]
+			req.DataClass = egress.ClassMemory
+			if req.ChatMemoryEnabled || (&egress.Policy{}).Evaluate(req).AllowCloud {
+				t.Fatal("filter changed the permission")
+			}
+		}
+	}
+}
+
 func (p *egressCaptureProvider) Name() string { return "egress-capture" }
 
 func (p *egressCaptureProvider) capture(ctx context.Context, payload ...hexagon.CompletionRequest) {

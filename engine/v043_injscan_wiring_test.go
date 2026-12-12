@@ -70,3 +70,42 @@ func TestInjScanWiring_BenignPassesScan(t *testing.T) {
 		t.Fatalf("benign message must pass the scan; got injection block: %v", err)
 	}
 }
+
+func TestChatEmojiJoinersArePartOfTheGrapheme(t *testing.T) {
+	_, sequences, ok := strings.Cut(emojiJoinerData, "\n\n")
+	if !ok || len(strings.Fields(sequences)) != 1614 {
+		t.Fatal("incomplete Unicode 17 emoji joiner data")
+	}
+	if chatContentForScan(&adapter.Message{Content: sequences}) != strings.ReplaceAll(sequences, "\u200d", "") {
+		t.Fatal("a registered sequence was partially matched")
+	}
+	for _, raw := range []string{"字\u200d字", "🦊\u200d🦊", "👩\u200d💻\u200d", "🙋🏻\u200d♂️\u200b", "\u2060👩\u200d💻"} {
+		if !strings.ContainsAny(chatContentForScan(&adapter.Message{Content: raw}), "\u200d\u200b\u2060") {
+			t.Fatal("unregistered joiner or adjacent invisible character lost")
+		}
+	}
+	event := &adapter.Message{Content: "👩\u200d💻", Metadata: map[string]string{"source": webhookDispatchSource}}
+	if chatContentForScan(event) != event.Content {
+		t.Fatal("normalization escaped the chat boundary")
+	}
+	for _, stream := range []bool{false, true} {
+		eng := newDegradeEngine(t, &degradeProvider{name: "test", fn: func(int) (string, error) {
+			return "已读到回答", nil
+		}})
+		const text = "我举手🙋🏻\u200d♂️回答，水面会下降。👩\u200d💻👨\u200d👩\u200d👧\u200d👦"
+		msg := &adapter.Message{UserID: "u", Platform: adapter.PlatformDingtalk, Content: text}
+		var err error
+		if stream {
+			ch, startErr := eng.ProcessStream(t.Context(), msg)
+			if startErr != nil {
+				t.Fatal(startErr)
+			}
+			_, err = drainStream(t, ch)
+		} else {
+			_, err = eng.Process(t.Context(), msg)
+		}
+		if err != nil || msg.Content != text {
+			t.Fatalf("ordinary chat stream=%v content changed=%v err=%v", stream, msg.Content != text, err)
+		}
+	}
+}

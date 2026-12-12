@@ -1491,13 +1491,15 @@ func (e *ReActEngine) completeWithTools(
 	// 架构：RAG 只进结构化 untrusted evidence，typed taint 在 PermissionHook 收紧工具 authority；
 	// prompt 扫描只负责明显恶意内容，不能作为工具授权依据。
 	// 这是事件触发（webhook/cron 经 Process→completeWithTools）exec 前必经的扫描点（§12.5）。
-	if err := security.ScanAssembled(msg.Content+"\n"+kbContext, len(tools) > 0, kbContext != ""); err != nil {
+	if err := security.ScanAssembled(chatContentForScan(msg)+"\n"+kbContext, len(tools) > 0, kbContext != ""); err != nil {
 		trace.L(ctx).Warn("prompt 注入扫描拦截", "err", err.Error(), "session", sessionID, "source", msg.Metadata["source"])
 		return nil, err
 	}
 
 	// 构建初始请求
 	req := e.buildCompletionRequest(ctx, msg, history, kbContext)
+	tools = chatHistoryToolsForEgress(ctx, tools)
+	toolOrigins = e.toolCollector.originsFor(tools)
 	if shouldRejectImageAttachmentsForProvider(provider, providerName, modelName, msg.Attachments) {
 		return nil, fmt.Errorf("当前模型 %s 不支持图片附件，请切换到视觉模型后重试", modelName)
 	}
@@ -2998,7 +3000,8 @@ func (e *ReActEngine) processStreamRuntime(
 			tools = limitRuntimeToolDefinitions(ctx, tools, streamToolsCfg.MaxTools, msg)
 		}
 		// §11.11 注入扫描（同非流式路径，组装点纵深防御一层）。
-		if err := security.ScanAssembled(msg.Content+"\n"+kbContext, len(tools) > 0, kbContext != ""); err != nil {
+		tools = chatHistoryToolsForEgress(ctx, tools)
+		if err := security.ScanAssembled(chatContentForScan(msg)+"\n"+kbContext, len(tools) > 0, kbContext != ""); err != nil {
 			trace.L(ctx).Warn("prompt 注入扫描拦截（流式）", "err", err.Error(), "session", sessionID, "source", msg.Metadata["source"])
 			sink.notifyStarted(err)
 			ch <- &adapter.ReplyChunk{Error: err, Done: true}
