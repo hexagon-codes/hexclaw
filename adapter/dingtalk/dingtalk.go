@@ -47,7 +47,6 @@ import (
 	"github.com/hexagon-codes/toolkit/util/logger"
 	"github.com/hexagon-codes/toolkit/util/retry"
 
-	hruntime "github.com/hexagon-codes/hexagon/runtime"
 	"github.com/hexagon-codes/hexclaw/adapter"
 	"github.com/hexagon-codes/hexclaw/config"
 	"github.com/hexagon-codes/hexclaw/messagecontent"
@@ -2422,11 +2421,7 @@ func (a *DingtalkAdapter) handleMessageContext(baseCtx context.Context, event dt
 		logger.Error("钉钉: 处理消息失败", "error", err)
 		nc, notifyCancel := terminalNotifyCtx()
 		defer notifyCancel()
-		notice := "处理消息时出现错误，请稍后重试。"
-		if errors.Is(err, hruntime.ErrBudgetExceeded) {
-			notice = adapter.TaskBudgetNotice
-		}
-		_ = a.sendReplyToEvent(nc, event, &adapter.Reply{Content: notice})
+		_ = a.sendReplyToEvent(nc, event, &adapter.Reply{Content: adapter.MessageHandlerFailureNotice(err)})
 		return
 	}
 	if reply == nil || (reply.ReceiptOnly && len(reply.Attachments) == 0 && reply.Interactive == nil) {
@@ -2479,19 +2474,9 @@ func (a *DingtalkAdapter) downloadPictureAttachment(ctx context.Context, downloa
 		client.Transport = transport
 		downloadClient = &client
 	}
-	resp, err := downloadClient.Do(req)
+	data, err := readPhotoBytes(downloadClient, req, 10*time.Second)
 	if err != nil {
-		return adapter.Attachment{}, photoTransportError("下载图片失败", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return adapter.Attachment{}, fmt.Errorf("下载图片失败: HTTP %d", resp.StatusCode)
-	}
-	// BUG-20260710（审查 M-9）：多读 1 字节探测超限——此前 LimitReader 恰好超限时
-	// 静默截断产生坏 base64；现在超限返回明确错误，走"图片获取失败"用户反馈路径。
-	data, err := io.ReadAll(io.LimitReader(resp.Body, dtMaxPictureBytes+1))
-	if err != nil {
-		return adapter.Attachment{}, photoTransportError("读取图片字节失败", err)
+		return adapter.Attachment{}, err
 	}
 	if len(data) > dtMaxPictureBytes {
 		return adapter.Attachment{}, fmt.Errorf("图片超过 %d MiB 上限，拒绝截断收取", dtMaxPictureBytes>>20)

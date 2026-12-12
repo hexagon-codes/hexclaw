@@ -206,7 +206,7 @@ func (r *instancePhotoReceiver) processOrdinary(ctx context.Context, row PhotoIn
 			// Its original document sender already crossed the external boundary.
 			reply = nil
 		} else {
-			reply = &adapter.Reply{Content: "处理消息时出现错误，请稍后重试。"}
+			reply = &adapter.Reply{Content: adapter.MessageHandlerFailureNotice(handleErr)}
 		}
 	}
 	if reply == nil {

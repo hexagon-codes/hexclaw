@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	hruntime "github.com/hexagon-codes/hexagon/runtime"
 	"github.com/hexagon-codes/hexclaw/adapter"
 	"github.com/hexagon-codes/hexclaw/storage/migrate"
 )
@@ -186,6 +187,60 @@ func TestSharedPhotoFirstNoticePrecedesBytesAndSourceSelectsOneConsumer(t *testi
 			}
 			if kind == "ordinary" && transport.finals.Load() != 1 {
 				t.Fatalf("ordinary final count %d", transport.finals.Load())
+			}
+		})
+	}
+}
+
+func TestSharedPhotoBudgetNoticePreservesDeliveryBoundary(t *testing.T) {
+	for _, scenario := range []string{"budget", "already sending", "unconfirmed"} {
+		t.Run(scenario, func(t *testing.T) {
+			m, inst := photoRuntimeSetup(t)
+			key, arrival := runtimeArrival(inst, "ordinary-budget")
+			routes := PhotoRoutes{Prepare: func(context.Context, *adapter.Message, *adapter.Message) (PhotoIntakeRoute, error) {
+				return PhotoIntakeRoute{Kind: "ordinary", AgentName: "qa", NoticeText: "收件"}, nil
+			}}
+			handler := func(_ context.Context, msg *adapter.Message) (*adapter.Reply, error) {
+				err := fmt.Errorf("stopped: %w", hruntime.ErrBudgetExceeded)
+				switch scenario {
+				case "already sending":
+					reply := &adapter.Reply{AssistantMessageID: "original"}
+					reply.MarkDeliveryAttempted(msg)
+					return reply, err
+				case "unconfirmed":
+					return nil, errors.Join(err, context.DeadlineExceeded)
+				}
+				return nil, err
+			}
+			port := runtimePhoto(t, m, inst, routes, handler, adapter.DeliveryAck{Status: adapter.DeliveryDelivered, ExternalMessageID: "notice"})
+			handled, err := port.intake.ReceivePhotos(t.Context(), arrival, func(context.Context, int) (adapter.Attachment, error) {
+				return adapter.Attachment{Type: "image", Mime: "image/png", Data: "eA=="}, nil
+			})
+			if !handled || err != nil {
+				t.Fatalf("admission: handled=%v err=%v", handled, err)
+			}
+			store := NewPhotoIntakeStore(m.db)
+			waitPhotoRuntime(t, func() bool {
+				row, err := store.Get(t.Context(), key)
+				if scenario != "budget" {
+					return err == nil && row.Work.Status == "unknown" && row.Notice.Status == "delivered"
+				}
+				return err == nil && row.Final.Status == "delivered" && row.Notice.Status == "recalled"
+			})
+			row, err := store.Get(t.Context(), key)
+			if err != nil || port.notices.Load() != 1 {
+				t.Fatalf("notice count=%d err=%v", port.notices.Load(), err)
+			}
+			if scenario != "budget" {
+				if port.finals.Load() != 0 || port.recalls.Load() != 0 || row.Work.ResultRef != "" {
+					t.Fatal("unconfirmed delivery or request produced a new reply")
+				}
+				return
+			}
+			var out ordinaryPhotoOutput
+			if json.Unmarshal([]byte(row.Work.ResultRef), &out) != nil || out.Text != adapter.TaskBudgetNotice ||
+				port.finals.Load() != 1 || port.recalls.Load() != 1 {
+				t.Fatalf("budget reply=%q finals=%d recalls=%d", out.Text, port.finals.Load(), port.recalls.Load())
 			}
 		})
 	}

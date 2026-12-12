@@ -7,8 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net"
+	"net/http"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/alibabacloud-go/tea/tea"
@@ -149,6 +153,50 @@ func (a *DingtalkAdapter) readInboundPhotoPage(ctx context.Context, log *slog.Lo
 		"download_finished_at_ms", finished.UnixMilli(), "duration_ms", finished.Sub(started).Milliseconds(),
 		"success", err == nil, "bytes", attachment.Size)
 	return attachment, err
+}
+
+// 只重取当前页内存中已兑换的 GET 地址。首轮等响应头沿用 SDK 连接时限，
+// 收到头后大图继续按原回调读完。断流只丢弃本次残片，绝不重新换码或重投消息。
+func readPhotoBytes(client *http.Client, req *http.Request, firstHeaderWait time.Duration) ([]byte, error) {
+	parent := req.Context()
+	for attempt := 0; ; attempt++ {
+		if err := parent.Err(); err != nil {
+			return nil, photoTransportError("下载图片失败", err)
+		}
+		ctx, cancel := context.WithCancel(parent)
+		var timer *time.Timer
+		if attempt == 0 {
+			timer = time.AfterFunc(firstHeaderWait, cancel)
+		}
+		resp, err := client.Do(req.WithContext(ctx))
+		slow := timer != nil && !timer.Stop()
+		stage := "下载图片失败"
+		if err == nil {
+			if resp.StatusCode != http.StatusOK {
+				_ = resp.Body.Close()
+				cancel()
+				return nil, fmt.Errorf("下载图片失败: HTTP %d", resp.StatusCode)
+			}
+			stage = "读取图片字节失败"
+			var data []byte
+			data, err = io.ReadAll(io.LimitReader(resp.Body, dtMaxPictureBytes+1))
+			_ = resp.Body.Close()
+			if err == nil {
+				cancel()
+				return data, nil
+			}
+		}
+		cancel()
+		if parent.Err() != nil {
+			return nil, photoTransportError(stage, parent.Err())
+		}
+		var netErr net.Error
+		interrupted := slow || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) ||
+			errors.Is(err, syscall.ECONNRESET) || (errors.As(err, &netErr) && netErr.Timeout())
+		if attempt != 0 || !interrupted {
+			return nil, photoTransportError(stage, err)
+		}
+	}
 }
 
 // photoTransportError 保留取消、截止和可信状态码。SDK 错误和 HTTP 错误可能含临时下载地址。

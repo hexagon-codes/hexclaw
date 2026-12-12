@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,6 +24,78 @@ import (
 )
 
 type testPhotoIntake func(context.Context, adapter.PhotoArrival, adapter.PhotoPageReader) (bool, error)
+
+func TestPhotoDownloadRetriesOnlyAnInterruptedRead(t *testing.T) {
+	t.Setenv("HEXCLAW_DINGTALK_IMAGE_PROXY", "")
+	for _, tc := range []struct {
+		name    string
+		gets    int32
+		success bool
+	}{{"lost response", 2, true}, {"truncated", 2, true}, {"twice", 2, false}, {"denied", 1, false}, {"not image", 1, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			var gets atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				n := gets.Add(1)
+				switch {
+				case tc.name == "denied":
+					w.WriteHeader(http.StatusForbidden)
+				case tc.name == "not image":
+					_, _ = w.Write([]byte("not an image"))
+				case tc.name == "truncated" && n == 1:
+					w.Header().Set("Content-Length", "60")
+					_, _ = w.Write(pngBytes[:4])
+				case n == 1 || tc.name == "twice":
+					panic(http.ErrAbortHandler)
+				default:
+					_, _ = w.Write(pngBytes)
+				}
+			}))
+			defer srv.Close()
+			a := newTestAdapter()
+			api := &fakePictureOpenAPI{fakeDingtalkOpenAPI: newFakeDingtalkOpenAPI("token"), downloadURL: srv.URL + "/?private-download"}
+			a.openAPI = api
+			got, err := a.downloadPictureAttachment(t.Context(), "single-code")
+			if (err == nil) != tc.success || gets.Load() != tc.gets || len(api.DownloadCalls()) != 1 ||
+				(tc.success && got.Data != base64.StdEncoding.EncodeToString(pngBytes)) ||
+				(err != nil && (got.Data != "" || strings.Contains(err.Error(), "private-download"))) {
+				t.Fatalf("gets=%d exchanges=%d err=%v", gets.Load(), len(api.DownloadCalls()), err)
+			}
+		})
+	}
+}
+
+func TestPhotoDownloadHeaderStallAndCallbackCancellation(t *testing.T) {
+	for _, cancelCallback := range []bool{false, true} {
+		ctx, cancel := context.WithCancel(t.Context())
+		var gets atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			if gets.Add(1) == 1 {
+				if cancelCallback {
+					cancel()
+				}
+				<-req.Context().Done()
+				return
+			}
+			_, _ = w.Write(pngBytes)
+		}))
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		client := srv.Client()
+		client.Timeout = 3 * time.Second
+		body, err := readPhotoBytes(client, req, 300*time.Millisecond)
+		cancel()
+		srv.Close()
+		if cancelCallback {
+			if !errors.Is(err, context.Canceled) || gets.Load() != 1 || body != nil {
+				t.Fatalf("canceled download: %d calls, %v", gets.Load(), err)
+			}
+		} else if err != nil || gets.Load() != 2 || !slices.Equal(body, pngBytes) {
+			t.Fatalf("stalled first connection: %d calls, %v", gets.Load(), err)
+		}
+	}
+}
 
 func (f testPhotoIntake) ReceivePhotos(ctx context.Context, source adapter.PhotoArrival, read adapter.PhotoPageReader) (bool, error) {
 	return f(ctx, source, read)

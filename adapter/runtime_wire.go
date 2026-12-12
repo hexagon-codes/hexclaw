@@ -69,6 +69,14 @@ const (
 	TaskBudgetNotice     = "本次任务已达到执行预算，已停止处理。"
 )
 
+// MessageHandlerFailureNotice 只用于已经确认失败且允许回复的消息，不暴露上游错误正文。
+func MessageHandlerFailureNotice(err error) string {
+	if errors.Is(err, hruntime.ErrBudgetExceeded) {
+		return TaskBudgetNotice
+	}
+	return "处理消息时出现错误，请稍后重试。"
+}
+
 const (
 	RuntimeTerminalCompleted RuntimeTerminalStatus = "completed"
 	RuntimeTerminalFailed    RuntimeTerminalStatus = "failed"
