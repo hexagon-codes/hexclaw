@@ -136,7 +136,11 @@ func TestK12PrintReplyAPIOriginalTurnAndRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"print-web-session", "print-im-session"} {
-		if err := store.CreateSession(ctx, &storage.Session{ID: id, UserID: "desktop-user", Platform: "api", Title: "PDF reply"}); err != nil {
+		sess := &storage.Session{ID: id, UserID: "desktop-user", Platform: "api", Title: "PDF reply"}
+		if id == "print-im-session" {
+			sess.Platform, sess.InstanceID, sess.ChatID = "dingtalk", "bot-1", "parent-chat"
+		}
+		if err := store.CreateSession(ctx, sess); err != nil {
 			t.Fatal(err)
 		}
 	}
