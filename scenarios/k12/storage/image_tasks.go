@@ -897,11 +897,17 @@ func (s *Store) CommitImageTaskRouting(
 		return dispatch, ImageTaskRouteTarget{}, err
 	}
 	decision.ImageTaskClassificationResponse = response
+	homeworkIntent := initialHomeworkReadingIntent(decision, dispatch.ClassificationRouteSnapshot)
 	readMathFamily := !reparse && dispatch.Status == k12.ImageTaskStatusRouting &&
-		dispatch.RoutingProvenance == k12.ImageTaskRoutingModelClassified && dispatch.CreativeEntry == nil && activeInvocation.Attempt == 1 &&
-		activeInvocation.InvocationID == dispatch.ClassificationInvocationID &&
+		dispatch.RoutingProvenance == k12.ImageTaskRoutingModelClassified && dispatch.CreativeEntry == nil &&
 		(activeInvocation.Status == k12.ImageTaskInvocationPrepared || activeInvocation.Status == k12.ImageTaskInvocationSent) &&
-		isMathFamilyReadingClassification(decision, dispatch.ClassificationRouteSnapshot)
+		homeworkIntent != k12.ImageTaskIntentUnknown
+	if readMathFamily {
+		readMathFamily, err = inInitialHomeworkClassification(ctx, tx, dispatch.ClassificationInvocationID, activeInvocation)
+		if err != nil {
+			return dispatch, ImageTaskRouteTarget{}, err
+		}
+	}
 	statusCondition := "status IN ('prepared','sent')"
 	if reparse {
 		if dispatch.Status != k12.ImageTaskStatusFailed || activeInvocation.InvocationID != decision.ReparseInvocationID ||
@@ -944,8 +950,8 @@ func (s *Store) CommitImageTaskRouting(
 	dispatch.ConfirmationCandidates = append([]k12.ImageTaskIntent(nil), decision.ConfirmationCandidates...)
 	dispatch.UpdatedAt = now
 	if readMathFamily {
-		// 这里只选择共用读题管道；是否空白由同次持久识题事实确定，原分类仍为 unknown。
-		dispatch.TaskIntent = k12.ImageTaskIntentCompletedHomework
+		// 两个候选共用读题管道。用途只影响作业目标，不改模型的 unknown 及原候选回执。
+		dispatch.TaskIntent = homeworkIntent
 		dispatch.ConfirmationCandidates = nil
 		candidatesJSON = "[]"
 	}
@@ -1025,16 +1031,59 @@ func (s *Store) CommitImageTaskRouting(
 	return dispatch, target, nil
 }
 
+// 首次明确限流后，原请求在原窗口内的自动续跑仍属同一次分类。
+// 这里只核对已发生的两次调用，不授予新的重试，也不改写首次回执。
+func inInitialHomeworkClassification(ctx context.Context, tx *sql.Tx, firstID string, current k12.ImageTaskInvocation) (bool, error) {
+	if current.Attempt == 1 {
+		return current.InvocationID == firstID, nil
+	}
+	scope := current.RouteSnapshot.ImageScope
+	if current.Attempt != 2 || current.ProviderRequestKey == "" || current.StartedAt >= current.DeadlineAt ||
+		scope == nil || scope.SourceComparisonPolicy != k12.RecognitionImageSourceComparisonPolicyV3 ||
+		scope.SolveInstructionPolicy != k12.RecognitionCurrentSolveInstruction {
+		return false, nil
+	}
+	first, err := getImageTaskInvocation(ctx, tx, current.AgentName, firstID)
+	if err != nil {
+		return false, err
+	}
+	_, rejected := first.InitialClassificationRateLimit()
+	return rejected && first.DispatchID == current.DispatchID &&
+		first.DeadlineAt == current.DeadlineAt && first.ProviderRequestKey == current.ProviderRequestKey &&
+		first.RequestDigest == current.RequestDigest && first.OperationKey == current.OperationKey &&
+		reflect.DeepEqual(first.RouteSnapshot, current.RouteSnapshot), nil
+}
+
 func isMathFamilyReadingClassification(decision ImageTaskRoutingDecision, route k12.ImageTaskRouteSnapshot) bool {
+	// 只有自动用途可在识题后按同一页的实际作答纠正。
+	return route.ImageScope != nil && strings.TrimSpace(route.ImageScope.Action) == "" &&
+		initialHomeworkReadingIntent(decision, route) != k12.ImageTaskIntentUnknown
+}
+
+func initialHomeworkReadingIntent(decision ImageTaskRoutingDecision, route k12.ImageTaskRouteSnapshot) k12.ImageTaskIntent {
 	scope := route.ImageScope
 	if decision.Intent != k12.ImageTaskIntentUnknown || len(decision.ConfirmationCandidates) != 2 ||
 		scope == nil || scope.Version != k12.RecognitionImageScopeVersionV1 ||
-		scope.SourceReviewPolicy != k12.RecognitionImageSourceUprightReviewPolicyV3 || strings.TrimSpace(scope.Action) != "" {
-		return false
+		scope.SourceReviewPolicy != k12.RecognitionImageSourceUprightReviewPolicyV3 {
+		return k12.ImageTaskIntentUnknown
 	}
 	first, second := decision.ConfirmationCandidates[0], decision.ConfirmationCandidates[1]
-	return (first == k12.ImageTaskIntentCompletedHomework && second == k12.ImageTaskIntentBlankWorksheet) ||
-		(first == k12.ImageTaskIntentBlankWorksheet && second == k12.ImageTaskIntentCompletedHomework)
+	if !((first == k12.ImageTaskIntentCompletedHomework && second == k12.ImageTaskIntentBlankWorksheet) ||
+		(first == k12.ImageTaskIntentBlankWorksheet && second == k12.ImageTaskIntentCompletedHomework)) {
+		return k12.ImageTaskIntentUnknown
+	}
+	if strings.TrimSpace(scope.Action) == "" {
+		return k12.ImageTaskIntentCompletedHomework
+	}
+	if scope.SourceComparisonPolicy == k12.RecognitionImageSourceComparisonPolicyV3 && scope.SolveInstructionPolicy == k12.RecognitionCurrentSolveInstruction && strings.TrimSpace(scope.MessageIntent) != "" {
+		switch scope.Action {
+		case "solve":
+			return k12.ImageTaskIntentBlankWorksheet
+		case "grade":
+			return k12.ImageTaskIntentCompletedHomework
+		}
+	}
+	return k12.ImageTaskIntentUnknown
 }
 
 func createImageTaskRouteTarget(

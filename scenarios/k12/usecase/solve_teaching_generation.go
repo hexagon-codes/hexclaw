@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/hexagon-codes/hexclaw/scenarios/k12"
@@ -14,6 +15,38 @@ import (
 const SolveOutputWithParentGuideV1 = "solve_with_parent_guide_v1"
 
 const SolveOutputWithTeachingReportV2 = "solve_with_teaching_report_v2"
+
+type photoTeachingContext struct {
+	Contract string                 `json:"contract"`
+	Skills   []skill.ContextReceipt `json:"skills,omitempty"`
+}
+
+// 分科前不能把数学作为整页的隐含课程。沿用原本机教学资源冻结操作，不调用模型。
+func freezePhotoTeaching(ctx context.Context, freezer ReportSolveTeachingContextFreezer, req *PhotoGradeRequest) error {
+	if strings.TrimSpace(req.Subject) != "" {
+		contract, prepared, err := freezer.FreezeReportSolveTeachingContext(ctx, req.Subject, req.Grade)
+		if err != nil {
+			return err
+		}
+		req.ParentTeachingContract, req.ParentTeachingSkillSnapshot = contract, prepared
+		return nil
+	}
+	// 练习回传也要逐题分科，年级可来自报告冻结的孩子档案。旧物理、化学仍可求解，但不单独绑定教材。
+	grade := firstNonEmpty(req.Grade, req.TeachingReport.Metadata.GradeTerm)
+	subjects := make(map[string]photoTeachingContext)
+	for _, subject := range slices.Concat(k12.TextbookSubjects, []string{"物理", "化学"}) {
+		if _, err := normalizeSubject(subject); err != nil {
+			continue
+		}
+		contract, prepared, err := freezer.FreezeReportSolveTeachingContext(ctx, subject, grade)
+		if err != nil {
+			return err
+		}
+		subjects[subject] = photoTeachingContext{Contract: contract, Skills: prepared}
+	}
+	req.TeachingReport.Subjects = subjects
+	return nil
+}
 
 func solveTeachingVersionSupported(version string) bool {
 	return version == SolveOutputWithParentGuideV1 || version == SolveOutputWithTeachingReportV2
@@ -97,15 +130,23 @@ func auditedSolveParentTeachingGuide(solved SolveHomeworkResult) (ParentTeaching
 			return ParentTeachingGuide{}, err
 		}
 	}
-	digest, err := hex.DecodeString(generation.SourceSolutionDigest)
-	if err != nil || len(digest) != 32 || (solved.Evidence.SolverOutputDigest != "" &&
-		solved.Evidence.SolverOutputDigest != generation.SourceSolutionDigest) {
+	if !teachingGuideSourceMatches(solved) {
 		return ParentTeachingGuide{}, fmt.Errorf("%w: selected solve parent guide source digest mismatch", ErrSolveFailed)
 	}
 	if err := validateParentTeachingGuide(normalizeParentTeachingGuide(*generation.ParentGuideCandidate)); err != nil {
 		return ParentTeachingGuide{}, fmt.Errorf("%w: selected solve parent guide: %v", ErrSolveFailed, err)
 	}
 	return finalizeSolveParentTeachingGuide(*generation.ParentGuideCandidate, solved)
+}
+
+// 来源摘要由宿主从被选中的原解计算。非数值解没有程序执行摘要，不能把后者补成强证据。
+func teachingGuideSourceMatches(solved SolveHomeworkResult) bool {
+	if solved.Generation == nil {
+		return false
+	}
+	source := solved.Generation.SourceSolutionDigest
+	digest, err := hex.DecodeString(source)
+	return err == nil && len(digest) == 32 && (solved.Evidence.SolverOutputDigest == "" || solved.Evidence.SolverOutputDigest == source)
 }
 
 func finalizeSolveParentTeachingGuide(guide ParentTeachingGuide, solved SolveHomeworkResult) (ParentTeachingGuide, error) {

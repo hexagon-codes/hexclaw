@@ -197,6 +197,10 @@ func (d Deps) gradeHomeworkPhotoWithAssessorInput(
 	if len(questions) == 0 {
 		return PhotoGradeResult{}, fmt.Errorf("%w: 未识别到可处理的题目", ErrInvalidInput)
 	}
+	// 旧练习可能未记录原卷学期，已分科的报告沿用接单时冻结的年级。
+	if req.Grade == "" && len(req.PracticeReferences) > 0 && req.TeachingReport != nil && req.TeachingReport.Subjects != nil {
+		req.Grade = req.TeachingReport.Metadata.GradeTerm
+	}
 	if req.Grade == "" && d.Profiles != nil {
 		if p, profileErr := d.GetProfile(ctx, req.AgentName); profileErr == nil {
 			req.Grade = p.GradeTerm
@@ -523,7 +527,16 @@ func photoItemGradeRequest(req PhotoGradeRequest, q RecognizedQuestion) GradeReq
 		input.Subject = req.practiceReference.Subject
 		input.Problem = req.practiceReference.QuestionMarkdown
 		input.SourceProblem = req.practiceReference.QuestionMarkdown
-	} else if q.ProblemKind == ProblemKindSubproblem {
+	}
+	if report := req.TeachingReport; report != nil && report.Subjects != nil {
+		// 原卷已标学科时以原卷为准，旧练习未标学科时沿用本题识别结果。
+		input.Subject = firstNonEmpty(input.Subject, q.Subject)
+		input.Grade = firstNonEmpty(input.Grade, report.Metadata.GradeTerm)
+		frozen := report.Subjects[strings.TrimSpace(input.Subject)]
+		input.ParentTeachingContract = frozen.Contract
+		input.ParentTeachingSkillSnapshot = append([]skill.ContextReceipt(nil), frozen.Skills...)
+	}
+	if req.practiceReference == nil && q.ProblemKind == ProblemKindSubproblem {
 		if input.Subject == "数学" || strings.EqualFold(input.Subject, "math") {
 			if scoped, ok := elementarymath.BuildFractionSlotProblemFromSources(q.Question, q.RawTranscription, currentAssessmentCanonical(q)); ok {
 				input.Problem = scoped

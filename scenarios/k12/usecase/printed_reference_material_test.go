@@ -60,6 +60,34 @@ func TestIndependentReferenceComparesVerifiedSharedLinesAndLocalSlots(t *testing
 	}
 }
 
+func TestSharedPrintedRowsDoNotLoseReferencesToHandwritingGaps(t *testing.T) {
+	const material = "用不同知识解答。\n已用4.8 TB。\n求总容量。"
+	const local = "先求一份。\n列式："
+	const proof = `{"verification":{"question_complete_and_legible":true,"target_ownership_confirmed":true,"active_answer_complete":true},"items":[{"target_id":"t1","kind":"question","recognition":{"question":"先求一份。\n列式：\\(\\underline{\\qquad\\qquad}\\)","subject":"数学","answer_state":"present","student_answer":"2","recognition_confidence":0.99,"ocr_signals":[],"answer_bbox":{"x":326,"y":176,"width":25,"height":43}}}],"final_answer":{"raw_transcription":"2","bbox":{"x":326,"y":176,"width":25,"height":43},"is_final_answer":true,"target_ownership_confirmed":true,"not_cancelled":true,"complete_and_legible":true}}`
+	req := PhotoGradeRequest{InitialReadMode: k12.RecognitionLayoutManifestWithContentV1}
+	q := unclearHandwritingQuestion()
+	q.SourceNumberPath, q.DisplayLabel = []string{"3", "1"}, "（1）"
+	q.SourceRegion = &k12.SourcePixelRegion{Y: 5, Width: 869, Height: 259}
+	q.ImageSourceContext = &k12.RecognitionImageSourceContextV1{Version: k12.RecognitionImageScopeVersionV1, ScopeDigest: "frozen", TargetIDs: []string{"one"},
+		Materials:  []k12.RecognitionImageScopeDependencyV1{{Text: material, ForOrders: []int{1, 2}}},
+		Recoveries: []k12.RecognitionImageSourceRecoveryV1{{Gap: k12.RecognitionImageSourceGapV1{Order: 1, Kind: "handwriting"}}}}
+	q.Question, q.CanonicalMarkdown = local, local
+	q.ProblemKind = ProblemKindStandalone
+	for _, unit := range []string{"TB", "GB"} {
+		q.RawTranscription = "已用\\(4.8\\ \\mathrm{" + unit + "}\\)。求总容量。\n" + local
+		q.EvidenceTranscriptions = []string{material + "\n" + local, q.RawTranscription}
+		if _, ok := independentReferenceFromAdjudication(req, q, proof); ok != (unit == "TB") {
+			t.Fatalf("wrong reference for %s: %v", unit, ok)
+		}
+	}
+	q.RawTranscription = q.EvidenceTranscriptions[0]
+	q.EvidenceTranscriptions[1] = q.RawTranscription
+	q.ImageSourceContext.Recoveries[0].Gap.Kind = "condition"
+	if _, ok := independentReferenceFromAdjudication(req, q, proof); ok {
+		t.Fatal("missing printed condition accepted")
+	}
+}
+
 func TestSharedPrintAdjudicationKeepsHandwritingUnjudged(t *testing.T) {
 	const shared = "订购了 4 箱，每箱装 8 册。"
 	const child = "根据数量关系：（　）＝（　）×8。"

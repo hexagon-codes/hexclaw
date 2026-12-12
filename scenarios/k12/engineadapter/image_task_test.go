@@ -27,6 +27,9 @@ func TestImageTaskAdapterClassifiesFromImageAndRejectsUnprovenConcreteResult(t *
 	if !strings.Contains(prompt, "只依据当前图片") || !strings.Contains(prompt, "绝不能替代图片证据") {
 		t.Fatalf("classifier prompt permits text-only inference: %q", prompt)
 	}
+	if !strings.Contains(prompt, "印刷阅读材料") || !strings.Contains(recognitionImageScopePromptV1, "at least one non-empty visible anchor") {
+		t.Fatal("reading sources must be distinct from student compositions and from localized gaps")
+	}
 
 	bad := NewImageTaskAdapter(func(context.Context, []byte, string) (string, error) {
 		return `{"task_intent":"writing","intent_evidence":[],"confidence":0.9,"confirmation_candidates":[],"work_title_candidate":null,"task_requirement_candidate":null}`, nil

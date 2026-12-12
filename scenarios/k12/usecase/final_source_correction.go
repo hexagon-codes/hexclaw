@@ -334,6 +334,10 @@ func (o *GradingOrchestrator) CorrectCompletedSource(ctx context.Context, owner,
 			return out, err
 		}
 		run.req.TeachingReport = &TeachingReportTaskSnapshot{Metadata: previousReport.Report.Metadata, Bundle: previousReport.Bundle}
+		// 终稿只记录实际使用的讲解，修订仍从原任务读取分科合同，不用当前资源补齐旧快照。
+		if frozenRun.req.TeachingReport != nil {
+			run.req.TeachingReport.Subjects = frozenRun.req.TeachingReport.Subjects
+		}
 		run.req.Grade, run.req.Subject = previousReport.Report.Metadata.GradeTerm, previousReport.Report.Metadata.Subject
 		run.req.SolveOutputVersion = SolveOutputWithTeachingReportV2
 	}

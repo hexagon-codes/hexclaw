@@ -355,7 +355,8 @@ func (d Deps) solveHomeworkProblem(ctx context.Context, req GradeRequest) (Solve
 			result.ReportContent = deterministicReportContent(guide)
 		}
 	}
-	if req.SolveOutputVersion == SolveOutputWithTeachingReportV2 && result.Generation != nil && result.Evidence.Verdict == VerdictAgree && HasGradingPhysicalCallExecutor(ctx) {
+	if req.SolveOutputVersion == SolveOutputWithTeachingReportV2 && result.Generation != nil &&
+		(result.Evidence.Verdict == VerdictAgree || needsLanguageTeachingReview(req, result)) && HasGradingPhysicalCallExecutor(ctx) {
 		if _, err := auditedSolveParentTeachingGuide(result); err != nil {
 			repaired, repairErr := d.adaptReusedReportTeaching(ctx, req, result)
 			if repairErr != nil {
@@ -365,6 +366,15 @@ func (d Deps) solveHomeworkProblem(ctx context.Context, req GradeRequest) (Solve
 		}
 	}
 	return result, nil
+}
+
+// 语文开放题没有数值验算结论。联合审核明确否决讲法时，只重建并独立审核讲法，
+// 不重复生成原解，不改变其证据等级，也不把缺失、未知或冲突回执当作审核通过。
+func needsLanguageTeachingReview(req GradeRequest, result SolveHomeworkResult) bool {
+	g := result.Generation
+	return req.Subject == "语文" && !req.SubjectUnresolved && result.Evidence.Verdict == VerdictUnverifiable &&
+		!result.Evidence.StrongTrust() && g != nil && g.OutputVersion == SolveOutputWithTeachingReportV2 &&
+		g.GuideAudit == "INVALID" && g.ParentGuideCandidate != nil && teachingGuideSourceMatches(result) && strings.TrimSpace(result.Solution) != ""
 }
 
 // 只有确定性题意校验的具体矛盾可单独结算，普通验算失败仍保留原错误语义。

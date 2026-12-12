@@ -12,13 +12,13 @@ import (
 var imageSolveActionPattern = regexp.MustCompile(`(?i)解题|解答|求解|详解|讲解|讲清楚|\bsolve\b`)
 var imageGradeActionPattern = regexp.MustCompile(`(?i)批改|批阅|检查作业|\bgrade\b|\bmark\b`)
 var imageNegatedSolvePattern = regexp.MustCompile(`(?i)(不要|不用|无需|不需要|不必|别|do not|don't).{0,6}(解题|解答|求解|详解|讲解|讲清楚|solve)`)
-var imageNegatedGradePattern = regexp.MustCompile(`(?i)(不要|不用|无需|不必|别|do not|don't).{0,6}(批改|批阅|检查作业|grade|mark)`)
+var imageNegatedGradePattern = regexp.MustCompile(`(?i)(不要|不用|无需|不需要|不必|别|do not|don't).{0,6}(批改|批阅|检查作业|grade|mark)`)
 
 // 只冻结明确动作；冲突或未提供动作时保留原图片分类，不从笔迹反推用户目的。
 func explicitImageHomeworkAction(message string) string {
 	solve, grade := false, false
 	for _, clause := range strings.FieldsFunc(message, func(r rune) bool { return strings.ContainsRune("，,。；;！!？?\n", r) }) {
-		solve = solve || imageSolveActionPattern.MatchString(clause) && !imageNegatedSolvePattern.MatchString(clause)
+		solve = solve || imageSolveActionPattern.MatchString(clause) && !imageNegatedSolvePattern.MatchString(clause) || k12.ExplicitDiagramGoal(clause)
 		grade = grade || imageGradeActionPattern.MatchString(clause) && !imageNegatedGradePattern.MatchString(clause)
 	}
 	if solve && !grade {
@@ -28,6 +28,12 @@ func explicitImageHomeworkAction(message string) string {
 		return "grade"
 	}
 	return ""
+}
+
+// 新版会把分类推断的 grade 也冻结到执行范围中，只有用户明确要求批改时才与整页空白冲突。
+func explicitGradingOnly(scope *k12.RecognitionImageScopeInputV1) bool {
+	return scope != nil && scope.Action == "grade" && (scope.SourceComparisonPolicy != k12.RecognitionImageSourceComparisonPolicyV3 ||
+		explicitImageHomeworkAction(scope.MessageIntent) == "grade")
 }
 
 // 可选来源端口只返回已核验的派生材料，不覆盖 OCR 或学生作答。

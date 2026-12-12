@@ -17,6 +17,8 @@ import (
 type TeachingReportTaskSnapshot struct {
 	Metadata k12.TeachingReportMetadata   `json:"metadata"`
 	Bundle   TeachingReportBundleSnapshot `json:"bundle"`
+	// 图片接单时尚未分科。这里只保留可选指导，逐题执行时才选择并记录实际使用的那一份。
+	Subjects map[string]photoTeachingContext `json:"subjects,omitempty"`
 }
 
 // TeachingReportFrozenSnapshot 是原业务终稿的关联快照，不承担求解、任务或投递状态。

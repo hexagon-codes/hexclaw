@@ -349,13 +349,10 @@ func (o *GradingOrchestrator) StartPhotoGradingJob(ctx context.Context, in Start
 				in.Photo.TeachingReport = snapshot
 			}
 			if freezer, ok := o.deps.Solver.(ReportSolveTeachingContextFreezer); ok && in.Photo.TeachingReport != nil {
-				contract, prepared, err := freezer.FreezeReportSolveTeachingContext(ctx, in.Photo.Subject, in.Photo.Grade)
-				if err != nil {
+				if err := freezePhotoTeaching(ctx, freezer, &in.Photo); err != nil {
 					return GradingJobView{}, false, err
 				}
 				in.Photo.SolveOutputVersion = SolveOutputWithTeachingReportV2
-				in.Photo.ParentTeachingContract = contract
-				in.Photo.ParentTeachingSkillSnapshot = prepared
 			} else if in.Photo.TaskIntent == PhotoTaskBlankWorksheet {
 				if freezer, ok := o.deps.Solver.(SolveTeachingContextFreezer); ok {
 					contract, prepared, freezeErr := freezer.FreezeSolveTeachingContext(ctx, in.Photo.Subject, in.Photo.Grade)
@@ -618,7 +615,7 @@ func (o *GradingOrchestrator) runLoop(ctx context.Context, run *gradingRun, jobI
 			}
 			if v.Fields.SourceKind == "image_task" &&
 				run.req.TaskIntent == PhotoTaskCompletedHomework &&
-				run.req.ImageScope != nil && run.req.ImageScope.Action == "grade" &&
+				explicitGradingOnly(run.req.ImageScope) &&
 				len(run.questions) > 0 && !hasAnswerCandidate(run.questions) {
 				// 明确批改与全卷无作答是确定的输入冲突，不启动答案定位或重试识图。
 				cause := fmt.Errorf("%w: frozen grading action conflicts with recognized blank answers", ErrInvalidInput)

@@ -258,7 +258,7 @@ func questionEvidenceTranscriptionsConflictForInitialReadMode(q RecognizedQuesti
 		return conflicts(q.RawTranscription, q.EvidenceTranscriptions)
 	}
 	trimNumber := func(value string) string {
-		return k12.RecognitionQuestionSourceTextV1(value, q.SourceNumberPath, q.DisplayLabel)
+		return diagramComparisonText(q, k12.RecognitionQuestionSourceTextV1(value, q.SourceNumberPath, q.DisplayLabel))
 	}
 	values := make([]string, len(q.EvidenceTranscriptions))
 	for i, value := range q.EvidenceTranscriptions {
@@ -281,6 +281,7 @@ var mathLiteralFraction = regexp.MustCompile(`\\frac\s*\{([0-9]+(?:\.[0-9]+)?)\}
 var mathPlainLiteralFraction = regexp.MustCompile(`\b([0-9]+(?:\.[0-9]+)?)/([0-9]+(?:\.[0-9]+)?)\b`)
 var mathRepeatedFractionGroup = regexp.MustCompile(`\(\(([0-9]+(?:\.[0-9]+)?/[0-9]+(?:\.[0-9]+)?)\)\)`)
 var mathDiagramReadingLabel = regexp.MustCompile(`(?m)^图(?:示|中标注)?[：:]`)
+var printedRemainderDots = regexp.MustCompile(`([0-9])\s*\\ldots\s*\\ldots\s*([0-9])`)
 
 var mathPrintedAreaUnitLayout = regexp.MustCompile(`\\+(?:mathrm|text)\s*\{([^{}]*)\}\s*\^\s*(?:2|\{2\})`)
 
@@ -293,6 +294,9 @@ func scopedMaterialReadingsEquivalent(q RecognizedQuestion, raw string, values [
 	plain := func(value string) string {
 		value = strings.NewReplacer(`\\(`, `\(`, `\\)`, `\)`, `\\[`, `\[`, `\\]`, `\]`).Replace(value)
 		value = mathRepeatedTeXCommand.ReplaceAllString(value, `\$1`)
+		if source.SourceComparisonPolicy == k12.RecognitionImageSourceComparisonPolicyV3 {
+			value = printedRemainderDots.ReplaceAllString(value, "$1……$2")
+		}
 		value = strings.NewReplacer(`\square`, "□", `\Box`, "□").Replace(value)
 		value = mathDiagramReadingLabel.ReplaceAllString(value, "图：")
 		value = strings.ReplaceAll(value, "计算过程中“", "推算过程中“")
@@ -763,6 +767,8 @@ func RecognitionSourceReadingsMatchForInitialReadMode(prior, review RecognizedQu
 	prior.RawTranscription = k12.RecognitionQuestionSourceTextV1(prior.RawTranscription, prior.SourceNumberPath, prior.DisplayLabel)
 	review.RawTranscription = k12.RecognitionQuestionSourceTextV1(review.RawTranscription, review.SourceNumberPath, review.DisplayLabel)
 	if prior.Subject == "数学" && review.Subject == "数学" {
+		prior.RawTranscription = diagramComparisonText(prior, prior.RawTranscription)
+		review.RawTranscription = diagramComparisonText(review, review.RawTranscription)
 		// 空列式线只表示未填写区域；比较副本保留真实算式、下标和原始观察。
 		prior.RawTranscription = mathWorkLineSuffix.ReplaceAllString(strings.TrimSpace(prior.RawTranscription), "$1")
 		review.RawTranscription = mathWorkLineSuffix.ReplaceAllString(strings.TrimSpace(review.RawTranscription), "$1")

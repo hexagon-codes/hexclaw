@@ -54,7 +54,22 @@ func TestImageTargetScopeUsesResolvedIntentWithoutChangingLegacySnapshot(t *test
 }
 
 func TestImageScopeExplicitActionAndLegacyPolicy(t *testing.T) {
+	sc := &k12.RecognitionImageScopeInputV1{Version: k12.RecognitionImageScopeVersionV1, Action: "grade", SourceComparisonPolicy: k12.RecognitionImageSourceComparisonPolicyV3}
+	if explicitGradingOnly(sc) {
+		t.Fatal("an inferred grade action rejected an empty page")
+	}
+	sc.MessageIntent = "请批改作业"
+	if !explicitGradingOnly(sc) {
+		t.Fatal("explicit grade action was dropped")
+	}
+	sc.MessageIntent, sc.SourceComparisonPolicy = "", ""
+	if !explicitGradingOnly(sc) {
+		t.Fatal("legacy intent changed")
+	}
 	for _, tc := range []struct{ message, want string }{
+		{"求阴影部分面积", "solve"}, {"不要算周长，只批改", "grade"},
+		{"不需要批改，求阴影部分面积", "solve"}, {"不要批改，只求阴影部分面积", "solve"},
+		{"不用求面积，批改一下", "grade"}, {"先批改再求面积", ""},
 		{"请解答这张图片中的题目", "solve"}, {"只做第1、2题，帮我解题", "solve"},
 		{"不要解答，只批改", "grade"}, {"不要批改，只求解", "solve"},
 		{"这是作业", ""}, {"先批改再解题", ""},

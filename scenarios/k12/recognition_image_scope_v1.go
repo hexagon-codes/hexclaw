@@ -6,8 +6,12 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+
+	"github.com/hexagon-codes/hexclaw/internal/elementarymath"
 )
 
 const RecognitionImageScopeVersionV1 = "image_scope_v1"
@@ -165,9 +169,22 @@ func RecognitionImageScopeForInputV1(raw string, input *RecognitionImageScopeInp
 	if scope.Version != RecognitionImageScopeVersionV1 || (scope.Source != "explicit" && scope.Source != "inferred") || strings.TrimSpace(scope.Basis) == "" || len(scope.SelectedOrders) == 0 {
 		return nil, fmt.Errorf("image scope identity is invalid")
 	}
+	// 本次消息可以独立给出纯图的设问。原图和原始观察不补字，实际尺寸仍须交叉复核。
+	if singleCurrentDiagram(envelope, input, scope) {
+		scope.Gaps = slices.DeleteFunc(scope.Gaps, func(gap RecognitionImageSourceGapV1) bool {
+			return gap.Order == 1 && gap.Kind == "instruction" && gap.Before == "" && gap.After == ""
+		})
+	}
 	// 可选缺口列表沿用冻结计划的 omitempty 表示，持久化前后的授权值必须一致。
 	if len(scope.Gaps) == 0 {
 		scope.Gaps = nil
+	}
+	// 纯图有时被重复标为本题自己的无文字材料。只消去完全落在同一原题内的
+	// 空引用，不扩展视野，也不为缺图、跨题或缺字段的来源虚构材料。
+	if input != nil && input.Version == RecognitionImageScopeVersionV1 && input.SourceComparisonPolicy == RecognitionImageSourceComparisonPolicyV3 &&
+		len(scope.Dependencies) == 1 && len(scope.Excluded) == 0 && slices.Equal(scope.SelectedOrders, []int{1}) &&
+		redundantDiagramRegion(envelope, scope.Dependencies[0]) {
+		scope.Dependencies = scope.Dependencies[:0]
 	}
 	if input != nil && input.Version == RecognitionImageScopeVersionV1 && input.ExcludeObservedNonQuestions &&
 		strings.TrimSpace(input.MessageIntent) == "" && scope.Source == "inferred" && len(scope.Excluded) == 0 {
@@ -176,6 +193,96 @@ func RecognitionImageScopeForInputV1(raw string, input *RecognitionImageScopeInp
 		}
 	}
 	return &scope, nil
+}
+
+const diagramQuantity = `(?:面积|周长|长度|体积|角度|度数)`
+
+var diagramQuantityGoal = regexp.MustCompile(`(?:^|[^要])求.*` + diagramQuantity + `|(?:计算|算出|算一算).*` + diagramQuantity + `|` + diagramQuantity + `(?:是|为|等于)?多少`)
+var diagramNegatedGoal = regexp.MustCompile(`(?:(?:不要|不用|无需|不需要|不必|别|勿).{0,8}|不(?:是)?\s*)(?:求|计算|算出|算一算|` + diagramQuantity + `)`)
+
+// ExplicitDiagramGoal 识别本次明确给出的所求量；单独的“讲题”指令没有给出所求。
+func ExplicitDiagramGoal(message string) bool {
+	// “要求”中的“求”不能独立触发求解，否定也不能跨分句作用到另一动作。
+	for _, clause := range strings.FieldsFunc(message, func(r rune) bool { return strings.ContainsRune("，,。；;！!？?\n", r) }) {
+		if diagramQuantityGoal.MatchString(clause) && !diagramNegatedGoal.MatchString(clause) {
+			return true
+		}
+	}
+	return false
+}
+
+const diagramOrdinal = `[0-9一二三四五六七八九十百]+`
+
+var diagramSelectedQuestion = regexp.MustCompile(`(第\s*)?(` + diagramOrdinal + `(?:\s*[、和及与,，]\s*` + diagramOrdinal + `)*)\s*[小道]?题`)
+var diagramSelectedFigure = regexp.MustCompile(`[①-⑳]|图\s*[（(]?\s*(?:` + diagramOrdinal + `|[a-zA-Z])|第\s*` + diagramOrdinal + `\s*[幅张]?图`)
+
+// 常用一、两位题号按规范中文写法比较，避免把“第四题”与印刷的“4.”分成两题。
+func diagramQuestionNumber(value string) string {
+	value = strings.Trim(strings.TrimSpace(value), "（）()、.．")
+	n, err := strconv.Atoi(value)
+	if err != nil || n < 1 || n > 99 {
+		return value
+	}
+	digits := [...]string{"", "一", "二", "三", "四", "五", "六", "七", "八", "九"}
+	if n < 10 {
+		return digits[n]
+	}
+	return strings.TrimPrefix(digits[n/10]+"十"+digits[n%10], "一")
+}
+
+// ExplicitDiagramGoalForTarget 仅用于单题纯标注图。题号依照冻结路径核对，
+// 没有独立图号的标注不能证明用户指定了哪个子图。
+func ExplicitDiagramGoalForTarget(message string, numberPath []string) bool {
+	if !ExplicitDiagramGoal(message) || diagramSelectedFigure.MatchString(message) {
+		return false
+	}
+	for _, match := range diagramSelectedQuestion.FindAllStringSubmatch(message, -1) {
+		if match[1] == "" && match[2] == "一" {
+			continue // “这一题”没有给出序号。
+		}
+		if len(numberPath) != 1 || diagramQuestionNumber(numberPath[0]) != diagramQuestionNumber(match[2]) {
+			return false
+		}
+	}
+	return true
+}
+
+func singleCurrentDiagram(envelope map[string]json.RawMessage, input *RecognitionImageScopeInputV1, scope RecognitionImageScopeV1) bool {
+	if input == nil || input.Version != RecognitionImageScopeVersionV1 || input.Action != "solve" ||
+		input.SourceComparisonPolicy != RecognitionImageSourceComparisonPolicyV3 || input.SolveInstructionPolicy != RecognitionCurrentSolveInstruction ||
+		len(scope.Gaps) == 0 || !slices.Equal(scope.SelectedOrders, []int{1}) || len(scope.Excluded) != 0 {
+		return false
+	}
+	var format string
+	var targets []struct {
+		Kind, Subject, Question string
+		Number                  []string
+	}
+	return json.Unmarshal(envelope["format"], &format) == nil && format == RecognitionLayoutInitialReadCompactFormatV1 &&
+		json.Unmarshal(envelope["targets"], &targets) == nil && len(targets) == 1 && targets[0].Subject == "数学" && targets[0].Kind == "question" &&
+		ExplicitDiagramGoalForTarget(input.MessageIntent, targets[0].Number) &&
+		elementarymath.IsNumericLabelSequence(RecognitionSourcePlainTextV1(targets[0].Question))
+}
+
+func redundantDiagramRegion(envelope map[string]json.RawMessage, dep RecognitionImageScopeDependencyV1) bool {
+	if dep.Text != "" || !slices.Equal(dep.ForOrders, []int{1}) {
+		return false
+	}
+	var format string
+	var targets []struct {
+		Kind, Subject string
+		Region        json.RawMessage
+	}
+	var scope struct{ Dependencies []struct{ Text *string } }
+	if json.Unmarshal(envelope["format"], &format) != nil || format != RecognitionLayoutInitialReadCompactFormatV1 ||
+		json.Unmarshal(envelope["targets"], &targets) != nil || len(targets) != 1 || targets[0].Kind != "question" || targets[0].Subject != "数学" ||
+		json.Unmarshal(envelope["scope"], &scope) != nil || len(scope.Dependencies) != 1 || scope.Dependencies[0].Text == nil {
+		return false
+	}
+	box, err := initialReadCompactRegionV1(targets[0].Region)
+	r := dep.Region
+	return err == nil && box.X >= 0 && box.Y >= 0 && r.Width > 0 && r.Height > 0 && r.X >= box.X && r.Y >= box.Y &&
+		r.Width <= box.Width && r.Height <= box.Height && r.X-box.X <= box.Width-r.Width && r.Y-box.Y <= box.Height-r.Height
 }
 
 // 仅当每个选中目标都是题、每个遗漏目标都是无题号且无作答事实的装饰项时补全范围。

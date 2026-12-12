@@ -15,6 +15,216 @@ import (
 	"github.com/hexagon-codes/hexclaw/scenarios/k12"
 )
 
+func TestGeometrySolvedRequestDoesNotJudgeUnclearWriting(t *testing.T) {
+	req := PhotoGradeRequest{TaskIntent: PhotoTaskBlankWorksheet}
+	q := RecognizedQuestion{RawTranscription: "5\n5", AnswerState: AnswerStateUnclear, ImageSourceContext: &k12.RecognitionImageSourceContextV1{
+		Action: "solve", SourceComparisonPolicy: k12.RecognitionImageSourceComparisonPolicyV3,
+		Recoveries: []k12.RecognitionImageSourceRecoveryV1{{Gap: k12.RecognitionImageSourceGapV1{Kind: "handwriting"}}}}}
+	for _, ref := range []printedReference{{}, {question: "5\n5"}, {diagram: true, question: "5\n5"}} {
+		if !ref.completesSolveRequest(req, q) {
+			t.Fatal("full solution marked as unreadable due to handwriting")
+		}
+	}
+	if (printedReference{question: "5"}).completesSolveRequest(req, q) {
+		t.Fatal("partial solution marked as complete")
+	}
+	req.TaskIntent = PhotoTaskCompletedHomework
+	if (printedReference{diagram: true}).completesSolveRequest(req, q) {
+		t.Fatal("independent answer changed a grade")
+	}
+}
+
+func TestGeometryLiteralLabelsRequireImageEvidence(t *testing.T) {
+	q := unclearHandwritingQuestion()
+	q.ProblemKind, q.PageAssetID = ProblemKindStandalone, "asset://geometry/page.png"
+	q.SourceNumberPath, q.DisplayLabel = []string{"4"}, "4."
+	q.SourceRegion = &k12.SourcePixelRegion{Width: 440, Height: 330}
+	q.SourceWidth, q.SourceHeight = 440, 330
+	q.OCRSignals = []string{"答题区域有覆盖痕迹，仅见零星笔迹，无法辨认是否留有有效作答。"}
+	q.ImageSourceContext = &k12.RecognitionImageSourceContextV1{
+		Action: "solve", Version: k12.RecognitionImageScopeVersionV1, SourceComparisonPolicy: k12.RecognitionImageSourceComparisonPolicyV3,
+		ScopeDigest: "frozen", TargetIDs: []string{"t1"},
+	}
+	req := PhotoGradeRequest{TaskIntent: PhotoTaskBlankWorksheet, InitialReadMode: k12.RecognitionLayoutManifestWithContentV1,
+		ImageScope: &k12.RecognitionImageScopeInputV1{Action: "solve", Version: k12.RecognitionImageScopeVersionV1,
+			SourceComparisonPolicy: k12.RecognitionImageSourceComparisonPolicyV3, SolveInstructionPolicy: k12.RecognitionCurrentSolveInstruction}}
+	for _, tc := range []struct {
+		text, material string
+		complete       bool
+	}{
+		{"5\n5", "", false},
+		{"5\n5", "5\n5", false},
+		{"5 cm\n5 cm", "", false},
+		{"如图，求阴影部分的面积。\n5\n5", "", true},
+		{"5\n5", "如图，求阴影部分的面积。", true},
+	} {
+		q.RawTranscription, q.CanonicalMarkdown, q.Question = tc.text, tc.text, tc.text
+		q.EvidenceTranscriptions = []string{tc.text, tc.text}
+		q.ImageSourceContext.Materials = nil
+		if tc.material != "" {
+			q.ImageSourceContext.Materials = []k12.RecognitionImageScopeDependencyV1{{ForOrders: []int{1}, Text: tc.material}}
+		}
+		if independentReferenceAnswerEligible(req, q) != tc.complete {
+			t.Errorf("unexpected text-only reference decision with question %q and material %q", tc.text, tc.material)
+		}
+	}
+}
+
+func TestGeometryReviewedLabelsPreserveDistinctMeasurements(t *testing.T) {
+	const initial = `{"format":"initial_read_compact_v1","sections":[],"conditions":[],"targets":[{"number":["4"],"label":"4.","section":null,"shared":[],"region":[97,18,861,407],"kind":"question","question":"5\n5","subject":"数学","answer_state":"unclear","student_answer":"","confidence":0.86,"risks":["右侧作答区域有覆盖和淡痕，无法确认淡痕是否为本题的有效手写答案。"],"answer_bbox":null,"ownership":"第4题图内斜线旁和图下尺寸线上的两个5均为印刷标注；右侧未见可确认归属的可辨手写。"}],"page_orientation":{"clockwise_degrees":0,"confidence":0.99},"scope":{"version":"image_scope_v1","source":"explicit","selected_orders":[1],"basis":"当前指令为“求阴影部分面积”，图中唯一可见的题目是带阴影图形的第4题。","dependencies":[],"excluded":[]}}`
+	const review = `{"items":[{"target_id":"t1","kind":"question","recognition":{"question":"图中对角线标注\\(5\\)，底部尺寸线标注\\(5\\)。","subject":"数学","answer_state":"unclear","student_answer":"","recognition_confidence":0.99,"ocr_signals":["作答区域被覆盖，可见残留笔迹，但无法可靠辨认作答内容或确认是否有最终答案。"],"answer_bbox":null}}]}`
+	const adjudication = `{"verification":{"question_complete_and_legible":true,"target_ownership_confirmed":true,"active_answer_complete":false},"final_answer":null,"items":[{"target_id":"t1","kind":"question","recognition":{"question":"\\(5\\)\n\\(5\\)","subject":"数学","answer_state":"unclear","student_answer":"","recognition_confidence":0.99,"ocr_signals":["The answer area is obscured by tape; the visible marks cannot be reliably transcribed or classified as active or cancelled."],"answer_bbox":null}}]}`
+	target := k12.RecognitionLayoutTargetV2{TargetID: "target", ManifestOrder: 1, DisplayLabel: "4.", SourceNumberPath: []string{"4"}}
+	region := k12.SourcePixelRegion{X: 33, Width: 925, Height: 434}
+	in := k12.RecognitionImageScopeInputV1{Version: k12.RecognitionImageScopeVersionV1, MessageIntent: "求阴影部分面积", Action: "solve",
+		SolveInstructionPolicy: k12.RecognitionCurrentSolveInstruction, SourceComparisonPolicy: k12.RecognitionImageSourceComparisonPolicyV3}
+	plan := k12.RecognitionLayoutPlanV2{ScopeInput: &in, Scope: &k12.RecognitionImageScopeV1{SelectedOrders: []int{1}},
+		Targets: []k12.RecognitionLayoutTargetV2{target}, ObservedTargets: []k12.RecognitionLayoutTargetV2{target}}
+	check := func(a, b, c string) bool {
+		pair, ok := worksheetTargetObservations(a, b, target, "t1")
+		if !ok {
+			return false
+		}
+		obs, err := k12.ParseRecognitionFinalAnswerResponseV1(c, region)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var result struct {
+			Items []worksheetReading `json:"items"`
+		}
+		if json.Unmarshal(obs.LegacyEnvelope, &result) != nil || len(result.Items) != 1 {
+			t.Fatal("missing adjudication")
+		}
+		q := RecognizedQuestion{Subject: "数学", RawTranscription: pair[1].Recognition.Question,
+			ImageSourceContext: &k12.RecognitionImageSourceContextV1{Action: "solve"}, PageAssetID: "asset://geometry/page.png", SourceRegion: &region, SourceWidth: 958, SourceHeight: 434}
+		if !obs.TargetOwnershipConfirmed || !obs.QuestionCompleteAndLegible {
+			return false
+		}
+		labels, valid := verifiedDiagramReference(&plan, q, append(pair, result.Items[0]))
+		return valid && k12.RecognitionSourcePlainTextV1(labels) == "5\n5"
+	}
+	if !check(initial, review, adjudication) {
+		t.Fatal("same position labels never reached the image solver")
+	}
+	extended := strings.Replace(review, `图中对角线标注\\(5\\)，底部尺寸线标注\\(5\\)。`, `图中阴影位于扇形内、内接四边形外。四边形从扇形顶点到圆弧的对角线标为 \\(5\\)，扇形下方的半径标为 \\(5\\)。`, 1)
+	if extended == review || !check(initial, extended, adjudication) {
+		t.Fatal("an independent diagram description obscured matching labels")
+	}
+	for _, observation := range []string{
+		"图中对角线标注5，底部尺寸线标注5，题干被遮挡。",
+		"图中对角线标注5，底部尺寸线标注5，单位为厘米。",
+		"图中对角线标注5，底部尺寸线标注5，圆心角为六十度。",
+		"图中对角线标注5，底部尺寸线标注5，求周长。",
+		"图②中对角线标注5，底部尺寸线标注5。",
+		"图5中底边标注5。",
+		"图中标注5：5。",
+	} {
+		if check(initial, strings.Replace(review, `图中对角线标注\\(5\\)，底部尺寸线标注\\(5\\)。`, observation, 1), adjudication) {
+			t.Errorf("unverified diagram condition accepted: %s", observation)
+		}
+	}
+	for _, risk := range []string{"图右侧作答区被覆盖，无法确认是否有被遮住的手写内容。", "图形右侧的作答区被遮盖，残留笔迹不足以辨认有效作答。", "图右侧答题区域有覆盖和模糊痕迹，无法辨认有效手写答案。"} {
+		if !answerAreaRiskOnly(risk) {
+			t.Fatalf("position mistaken for diagram damage: %s", risk)
+		}
+	}
+	for _, risk := range []string{"作答区被覆盖，图中有一处看不清", "手写笔迹压住了边长", "作答区域有遮挡，角的度数无法识别"} {
+		if check(initial, strings.Replace(review, "作答区域被覆盖", risk, 1), adjudication) {
+			t.Errorf("printed risk mistaken for handwriting: %s", risk)
+		}
+	}
+	plain := strings.Replace(review, `图中对角线标注\\(5\\)，底部尺寸线标注\\(5\\)。`, `\\(5\\)\n\\(5\\)`, 1)
+	pair, ok := worksheetTargetObservations(initial, plain, target, "t1")
+	dep := k12.RecognitionImageScopeDependencyV1{Text: "5\n5", ForOrders: []int{1}, Region: k12.SourcePixelRegion{X: 163, Y: 20, Width: 269, Height: 289}}
+	plan.Scope.Dependencies = []k12.RecognitionImageScopeDependencyV1{dep}
+	q := RecognizedQuestion{PageAssetID: "asset://geometry/page.png", SourceRegion: &region, SourceWidth: 958, SourceHeight: 434, ImageSourceContext: &k12.RecognitionImageSourceContextV1{Action: "solve", Materials: []k12.RecognitionImageScopeDependencyV1{dep}}}
+	if _, verified := verifiedDiagramReference(&plan, q, pair); !ok || !verified {
+		t.Fatal("a repeated diagram was treated as a new condition")
+	}
+	q.ImageSourceContext.Recoveries = []k12.RecognitionImageSourceRecoveryV1{{Gap: k12.RecognitionImageSourceGapV1{Kind: "handwriting", Order: 1}}}
+	if _, verified := verifiedDiagramReference(&plan, q, pair); !verified {
+		t.Fatal("handwriting gap blocked the printed target")
+	}
+	q.ImageSourceContext.Recoveries[0].Gap.Kind = "condition"
+	if _, verified := verifiedDiagramReference(&plan, q, pair); verified {
+		t.Fatal("printed condition gap ignored")
+	}
+	q.ImageSourceContext.Recoveries = nil
+	plan.Scope.Dependencies[0].Text = "55"
+	if _, verified := verifiedDiagramReference(&plan, q, pair); verified {
+		t.Fatal("two measurements merged across a line break")
+	}
+	plan.Scope.Dependencies = nil
+	for _, change := range []string{"55", "5\\n6", "5cm\\n5", "5+5", "5"} {
+		if check(strings.Replace(initial, `5\n5`, change, 1), review, adjudication) {
+			t.Errorf("changed labels accepted: %q", change)
+		}
+	}
+	if check(initial, strings.Replace(review, "作答区域被覆盖", "作答区域被覆盖，图中标注不清", 1), adjudication) ||
+		check(initial, strings.Replace(review, "t1", "t2", 1), adjudication) ||
+		check(initial, review, strings.Replace(adjudication, "legible\":true", "legible\":false", 1)) ||
+		check(initial, review, strings.Replace(adjudication, "confirmed\":true", "confirmed\":false", 1)) {
+		t.Fatal("uncertain source or wrong ownership was accepted")
+	}
+	for _, intent := range []string{"", "请批改作业", "不要求面积", "帮我看一下", "求第5题阴影面积", "求图②阴影面积"} {
+		in.MessageIntent = intent
+		if check(initial, review, adjudication) {
+			t.Errorf("inferred missing goal: %q", intent)
+		}
+	}
+	in.MessageIntent = "求阴影部分面积"
+	plan.ObservedTargets = append(plan.ObservedTargets, target)
+	if check(initial, review, adjudication) {
+		t.Fatal("page-level goal applied to a selection")
+	}
+}
+
+func worksheetTargetReadings(initial, reviewed string, target k12.RecognitionLayoutTargetV2, alias string, handwritingGap bool) ([]string, bool) {
+	pair, ok := worksheetTargetObservations(initial, reviewed, target, alias)
+	if !ok {
+		return nil, false
+	}
+	return worksheetReferenceTexts(pair, handwritingGap)
+}
+
+func TestHandwritingGapCannotHideCorroboratedSurveyReference(t *testing.T) {
+	q := unclearHandwritingQuestion()
+	q.Question = "请根据抽样数据估计200人中每天阅读超过1小时的人数。"
+	q.RawTranscription, q.CanonicalMarkdown = q.Question, q.Question
+	q.EvidenceTranscriptions = []string{q.Question, q.Question}
+	q.ImageSourceContext = &k12.RecognitionImageSourceContextV1{Version: k12.RecognitionImageScopeVersionV1, ScopeDigest: "frozen", SourceComparisonPolicy: k12.RecognitionImageSourceComparisonPolicyV3, Action: "grade", TargetIDs: []string{"t1"}, Recoveries: []k12.RecognitionImageSourceRecoveryV1{{Gap: k12.RecognitionImageSourceGapV1{Kind: "handwriting", Order: 1}}}}
+	q.OCRSignals = []string{"答题区域有覆盖纸及淡痕，无法可靠辨认或确认其下是否存在本题的有效手写答案。"}
+	req := PhotoGradeRequest{TaskIntent: PhotoTaskCompletedHomework, InitialReadMode: k12.RecognitionLayoutManifestWithContentV1}
+	if !independentReferenceAnswerEligible(req, q) {
+		t.Fatal("printed question lost with uncertain handwriting")
+	}
+	q.ImageSourceContext.Recoveries = nil
+	q.AnswerState = AnswerStateUnclear
+	q.OCRSignals = []string{"作答区有覆盖痕迹，隐约可见的笔迹无法可靠辨读，也无法确认是否仍为有效作答。"}
+	if !independentReferenceAnswerEligible(req, q) {
+		t.Fatal("optional handwriting gap changed two matching printed readings")
+	}
+	q.OCRSignals[0] += "印刷条件也被裁切。"
+	if independentReferenceAnswerEligible(req, q) {
+		t.Fatal("missing operand treated as handwriting")
+	}
+}
+
+func TestWorksheetPrintedUnitsAndCroppedHandwrittenWork(t *testing.T) {
+	const raw = "两人相距200 m。红红家到学校有多少米？"
+	candidate := strings.Replace(raw, "200 m", `\(200\ \mathrm{m}\)`, 1)
+	target := k12.RecognitionLayoutTargetV2{DisplayLabel: "（3）", SourceNumberPath: []string{"3"}}
+	if !worksheetReadingAllowsReference(raw, []string{"题下手写算式被图像下缘截断，无法可靠转录。"}, true) ||
+		worksheetReadingAllowsReference(raw, []string{"手写算式遮住了印刷条件"}, true) {
+		t.Fatal("cropped handwriting confused with cropped printed condition")
+	}
+	for _, reading := range []string{candidate, strings.Replace(candidate, "{m}", "{km}", 1), strings.Replace(candidate, "200", "20", 1)} {
+		if _, ok := corroboratedPrintedReference(candidate, target, []string{raw, reading, raw}, true); ok != (reading == candidate) {
+			t.Errorf("wrong agreement for %s", reading)
+		}
+	}
+}
+
 func TestWorksheetReferenceRequiresTwoIndependentCompletePrintedReadings(t *testing.T) {
 	const source = "小明2/3小时走了2千米，照这样的速度，他每小时行走多少千米？图示文字：1小时走了？km；1/3小时走了？km；2/3小时走了2km。" +
 		"从上图看出：已知（ ）份是2千米，可以先求出这样的1份是多少，也就是2÷2=2×（ ）；再求这样的（ ）份是多少，也就是2×（ ）×3。" +

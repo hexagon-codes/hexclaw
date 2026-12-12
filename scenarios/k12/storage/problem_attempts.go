@@ -486,9 +486,14 @@ func correctRecognizedHomeworkIntentTx(ctx context.Context, tx *sql.Tx, snapshot
 	if err := json.Unmarshal([]byte(confirmationCandidates), &remainingCandidates); err != nil {
 		return fmt.Errorf("k12storage: parse homework confirmation candidates: %w", err)
 	}
-	// 人工选择保留原候选；只有首次分类直接进入读题的同类候选才由当前事实消解。
-	mathFamilyReading := len(remainingCandidates) == 0 && classification.Attempt == 1 &&
-		classification.InvocationID == classificationInvocationID && isMathFamilyReadingClassification(decision, route)
+	// 人工选择保留原候选；与路由提交共用首次分类的边界，限流续跑不改变用途归属。
+	mathFamilyReading := len(remainingCandidates) == 0 && isMathFamilyReadingClassification(decision, route)
+	if mathFamilyReading {
+		mathFamilyReading, err = inInitialHomeworkClassification(ctx, tx, classificationInvocationID, classification)
+		if err != nil {
+			return fmt.Errorf("k12storage: read initial homework classification: %w", err)
+		}
+	}
 	if decision.Intent != sourceIntent && !mathFamilyReading {
 		return nil
 	}

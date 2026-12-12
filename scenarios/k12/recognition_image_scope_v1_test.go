@@ -11,6 +11,61 @@ import (
 	"testing"
 )
 
+func TestGeometryCurrentGoalCanSupplyOnlyMissingInstruction(t *testing.T) {
+	const raw = `{"format":"initial_read_compact_v1","targets":[{"kind":"question","subject":"数学","question":"5\n5"}],"scope":{"version":"image_scope_v1","source":"explicit","selected_orders":[1],"basis":"本图所求","dependencies":[],"excluded":[],"gaps":[{"order":1,"kind":"instruction","before":"","after":""}]}}`
+	input := RecognitionImageScopeInputV1{Version: RecognitionImageScopeVersionV1, SourceComparisonPolicy: RecognitionImageSourceComparisonPolicyV3, SolveInstructionPolicy: RecognitionCurrentSolveInstruction, Action: "solve", MessageIntent: "这是一道小学六年级题，求阴影部分面积，帮我详解清楚"}
+	for _, v := range []string{raw, strings.Replace(raw, "instruction", "condition", 1), strings.Replace(raw, `"before":""`, `"before":"已知"`, 1), strings.Replace(raw, `5\n5`, "5+5=", 1), strings.Replace(raw, `"order":1`, `"order":2`, 1)} {
+		got, err := RecognitionImageScopeForInputV1(v, &input)
+		if err != nil || (len(got.Gaps) == 0) != (v == raw) {
+			t.Fatalf("goal changed the wrong gap: %#v %v", got, err)
+		}
+	}
+	for _, intent := range []string{"", "请解答", "不要求面积", "请批改"} {
+		input.MessageIntent = intent
+		if s, err := RecognitionImageScopeForInputV1(raw, &input); err != nil || len(s.Gaps) != 1 {
+			t.Fatal("inferred a missing instruction")
+		}
+	}
+	numbered := strings.Replace(raw, `"kind":"question"`, `"kind":"question","number":["4"],"label":"4."`, 1)
+	for _, tc := range []struct {
+		message       string
+		goal, applies bool
+	}{
+		{"不要批改，只求阴影部分面积", true, true},
+		{"不需要批改，求阴影部分面积", true, true},
+		{"不求面积，只批改", false, false},
+		{"不是求面积，帮我批改", false, false},
+		{"请按要求批改阴影部分面积这道题", false, false},
+		{"求第4题的阴影面积", true, true},
+		{"求第四题的阴影面积", true, true},
+		{"求这一题的阴影面积", true, true},
+		{"求第5题的阴影面积", true, false},
+		{"求第十四题的阴影面积", true, false},
+		{"图②中阴影面积是多少", true, false},
+	} {
+		input.MessageIntent = tc.message
+		scope, err := RecognitionImageScopeForInputV1(numbered, &input)
+		if err != nil || ExplicitDiagramGoal(tc.message) != tc.goal || (len(scope.Gaps) == 0) != tc.applies {
+			t.Errorf("unexpected diagram goal or scope for %q: %v", tc.message, err)
+		}
+	}
+}
+
+func TestGeometrySelfReferenceRequiresCompleteCoverage(t *testing.T) {
+	const raw = `{"format":"initial_read_compact_v1","targets":[{"region":[7,7,887,446],"kind":"question","subject":"数学"}],"scope":{"version":"image_scope_v1","source":"inferred","selected_orders":[1],"basis":"单题","dependencies":[{"for_orders":[1],"region":{"x":610,"y":163,"width":272,"height":286},"text":""}],"excluded":[]}}`
+	input := &RecognitionImageScopeInputV1{Version: RecognitionImageScopeVersionV1, SourceComparisonPolicy: RecognitionImageSourceComparisonPolicyV3}
+	for _, v := range []string{raw, strings.Replace(raw, "272", "300", 1), strings.Replace(raw, `"text":""`, `"text":"半径"`, 1), strings.Replace(raw, `,"text":""`, "", 1), strings.Replace(raw, `"for_orders":[1]`, `"for_orders":[1,2]`, 1), strings.Replace(raw, `"height":286`, `"height":0`, 1)} {
+		s, err := RecognitionImageScopeForInputV1(v, input)
+		if err != nil || s.Dependencies == nil || (len(s.Dependencies) == 0) != (v == raw) {
+			t.Errorf("scope %s: %#v %v", v, s, err)
+		}
+	}
+	legacy, err := ParseRecognitionImageScopeV1(raw)
+	if err != nil || len(legacy.Dependencies) != 1 {
+		t.Fatal("old scope changed")
+	}
+}
+
 func TestRecognitionScopeOptionalGapsSurvivePlanRoundTrip(t *testing.T) {
 	const fields = `"version":"image_scope_v1","source":"explicit","selected_orders":[12],"basis":"只解第12题","dependencies":[],"excluded":[]`
 	parse := func(fields string) *RecognitionImageScopeV1 {

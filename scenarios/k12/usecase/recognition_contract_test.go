@@ -13,6 +13,66 @@ import (
 
 func float64Ptr(v float64) *float64 { return &v }
 
+func TestSharedRemainderKeepsQuotientAndRemainderSeparate(t *testing.T) {
+	const shared = "一台商品360元，每满300元减100元。"
+	const local = "因为360÷300＝1……60（元），所以算式“360－100”求的是什么？"
+	const reread = `因为\(360\div300=1\ldots\ldots60\)（元），所以算式“\(360-100\)”求的是什么？`
+	q := RecognizedQuestion{Subject: "数学", SourceNumberPath: []string{"7", "1"}, AnswerState: AnswerStateBlank, ImageSourceContext: &k12.RecognitionImageSourceContextV1{Version: k12.RecognitionImageScopeVersionV1, SourceComparisonPolicy: k12.RecognitionImageSourceComparisonPolicyV3, ScopeDigest: "frozen", TargetIDs: []string{"first"}, Materials: []k12.RecognitionImageScopeDependencyV1{{ForOrders: []int{1, 2}, Text: shared}}}}
+	for _, v := range []string{reread, strings.Replace(reread, `\ldots\ldots`, "", 1), strings.Replace(reread, "60\\)", "6\\)", 1), strings.Replace(reread, "=1", "=2", 1)} {
+		q.RawTranscription, q.EvidenceTranscriptions = v, []string{shared + "\n" + local, v}
+		if got := questionEvidenceTranscriptionsConflictForInitialReadMode(q, k12.RecognitionLayoutManifestWithContentV1); got == (v == reread) {
+			t.Errorf("unexpected conflict=%v for %q", got, v)
+		}
+	}
+}
+
+func TestGeometrySourceCaptionPreservesQuantityAndUnit(t *testing.T) {
+	const goal = "如右图，一个运动场两端是半圆形，中间是长方形。这个运动场的周长是多少米？面积是多少平方米？"
+	q := RecognizedQuestion{Subject: "数学", SourceNumberPath: []string{"10"}, DisplayLabel: "⑩", RawTranscription: goal + "\n100 m\n32 m\nO", EvidenceTranscriptions: []string{goal + "\n图中标注：100 m，32 m，O。", goal + "\n100 m，O，32 m"}}
+	scope := &k12.RecognitionImageSourceContextV1{Version: k12.RecognitionImageScopeVersionV1, Action: "solve", SourceComparisonPolicy: k12.RecognitionImageSourceComparisonPolicyV3}
+	q.ImageSourceContext, q.AnswerState = scope, AnswerStateBlank
+	if questionEvidenceTranscriptionsConflict(q) {
+		t.Fatal("point O changed the order of the two measurements")
+	}
+	q.EvidenceTranscriptions[0] = goal + "\n32 m，O，100 m"
+	if !questionEvidenceTranscriptionsConflict(q) {
+		t.Fatal("reversed dimensions lost their identity")
+	}
+	for _, tc := range []struct{ number, label, first, second string }{
+		{"10", "⑩", "⑩ 如右图，一个运动场两端是半圆形，中间是长方形。这个运动场的周长是多少米？面积是多少平方米？（图中：100 m，32 m，O）", "如右图，一个运动场两端是半圆形，中间是长方形。这个运动场的周长是多少米？面积是多少平方米？（图中标注：100 m，32 m，O）"},
+		{"4", "4.", "求右图中涂色部分的面积。\n3 dm", "求右图中涂色部分的面积。\n图中标注：\\(3\\,\\mathrm{dm}\\)。"},
+	} {
+		q := RecognizedQuestion{Subject: "数学", AnswerState: AnswerStateBlank, SourceNumberPath: []string{tc.number}, DisplayLabel: tc.label, RawTranscription: tc.first}
+		q.ImageSourceContext = scope
+		for _, text := range []string{tc.second, strings.Replace(tc.second, "3", "6", 1), strings.Replace(tc.second, "m", "mm", 1), "⑨ " + tc.second} {
+			other := q
+			other.RawTranscription = text
+			match, _ := RecognitionSourceReadingsMatchForInitialReadMode(q, other, k12.RecognitionLayoutManifestWithContentV1)
+			if match != (text == tc.second) {
+				t.Errorf("caption comparison %q match=%v", text, match)
+			}
+		}
+	}
+}
+
+func TestGeometrySharedDimensionRowIsBoundToBothQuestions(t *testing.T) {
+	const shared = "如下图，有大小两个圆。\n" + `\(r=3\,\mathrm{cm}\)　\(d=4\,\mathrm{cm}\)　→　①　②`
+	const leaf = "将这两个圆按如图①所示放置，涂色部分的面积是（　　）cm²。"
+	const second = `如下图，有大小两个圆。图中：\(r=3\text{ cm}\)，\(d=4\text{ cm}\)。将这两个圆按如图①所示放置，涂色部分的面积是（　）\(\text{cm}^2\)。`
+	target := k12.RecognitionLayoutTargetV2{TargetID: "t1", ManifestOrder: 1, SourceNumberPath: []string{"1", "1"}}
+	plan := k12.RecognitionLayoutPlanV2{AuthorizedPlanDigest: "plan", Scope: &k12.RecognitionImageScopeV1{Dependencies: []k12.RecognitionImageScopeDependencyV1{{ForOrders: []int{1, 2}, Text: "1. " + shared}}}}
+	base := RecognizedQuestion{Subject: "数学", AnswerState: AnswerStateBlank, SourceNumberPath: target.SourceNumberPath, DisplayLabel: "（1）", RecognitionConfidence: float64Ptr(.99)}
+	for _, text := range []string{second, strings.Replace(second, "3", "4", 1), strings.Replace(second, "cm", "dm", 1), strings.Replace(second, "①", "②", 1), strings.Replace(second, "d=", "r=", 1)} {
+		reads := [3]RecognizedQuestion{base, base, base}
+		reads[0].RawTranscription = shared + "\n" + leaf
+		reads[1].RawTranscription = text
+		reads[2].RawTranscription = leaf
+		if got := FrozenSharedBlankReadingsAgree(plan, target, reads); got != (text == second) {
+			t.Errorf("shared dimensions %q match=%v", text, got)
+		}
+	}
+}
+
 func TestCircleDiagramLegendArrowPreservesDimensionsAndTarget(t *testing.T) {
 	const intro = "如下图，有大小两个圆。\n"
 	const dimensions = `\(r=3\ \mathrm{cm}\)　\(d=4\ \mathrm{cm}\)　`

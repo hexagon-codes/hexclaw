@@ -17,20 +17,12 @@ func (o *GradingOrchestrator) freezeGradingTeachingReport(ctx context.Context, r
 	}
 	input := GradingTeachingReportInput{AgentName: job.Record.AgentName, Metadata: run.req.TeachingReport.Metadata, Questions: run.questions, Assessments: assessments, Skips: skips,
 		Source: k12.TeachingReportSource{Kind: k12.TeachingReportSourceGrading, SourceID: job.Record.RecordID, Revision: int(generation) + 1, Digest: teachingReportResourceDigest(sourceDigests)}}
-	if input.Metadata.Subject == "" {
-		var subjects []string
-		seen := map[string]bool{}
-		for _, question := range run.questions {
-			if question.ProblemKind == ProblemKindCompoundParent {
-				continue
-			}
-			subject := firstNonEmpty(question.Subject, firstNonEmpty(run.req.Subject, "数学"))
-			if !seen[subject] {
-				subjects = append(subjects, subject)
-				seen[subject] = true
-			}
+	practice := make(map[string]*PracticeGradingReference)
+	if job.Fields.SourceKind == PracticeReturnGradingSourceKind && run.req.TeachingReport.Subjects != nil {
+		for i := range run.req.PracticeReferences {
+			ref := &run.req.PracticeReferences[i]
+			practice[ref.ItemID] = ref
 		}
-		input.Metadata.Subject = strings.Join(subjects, "、")
 	}
 	byID := make(map[string]RecognizedQuestion, len(run.questions))
 	var warnings []string
@@ -42,6 +34,13 @@ func (o *GradingOrchestrator) freezeGradingTeachingReport(ctx context.Context, r
 		item, err := replayGradingAssessmentItem(q, assessment)
 		if err != nil {
 			return err
+		}
+		// 只使用已结算题实际绑定的原卷条目。报告和讲解共享学科，原始识读与回执保持原样。
+		req := run.req
+		if ref := practice[item.PracticeItemID]; ref != nil && ref.PracticeProblemID == item.PracticeProblemID {
+			req.practiceReference = ref
+			q.Subject = firstNonEmpty(ref.Subject, q.Subject)
+			byID[q.ProblemID] = q
 		}
 		solved := item.Solve
 		if solved.Solution == "" {
@@ -66,7 +65,7 @@ func (o *GradingOrchestrator) freezeGradingTeachingReport(ctx context.Context, r
 			}
 		} else {
 			var ok bool
-			guide, ok = deterministicParentTeachingGuideForEvidence(o.deps.parentTeachingGuideRequest(ctx, photoItemGradeRequest(run.req, q), solved, item.Grade.Outcome), solved.Evidence)
+			guide, ok = deterministicParentTeachingGuideForEvidence(o.deps.parentTeachingGuideRequest(ctx, photoItemGradeRequest(req, q), solved, item.Grade.Outcome), solved.Evidence)
 			if !ok {
 				guide, sourceDigest, restoredReceipt, err = o.restoreTeachingReportGuide(ctx, job, q, assessment, solved)
 				if err != nil {
@@ -113,7 +112,22 @@ func (o *GradingOrchestrator) freezeGradingTeachingReport(ctx context.Context, r
 		input.Content = append(input.Content, content...)
 		input.DeepSections = append(input.DeepSections, sections...)
 	}
-	source, _, err := o.deps.gradingFinalArtifactImageSource(ctx, *artifact)
+	if input.Metadata.Subject == "" {
+		var subjects []string
+		seen := map[string]bool{}
+		for _, question := range run.questions {
+			if question.ProblemKind == ProblemKindCompoundParent {
+				continue
+			}
+			subject := firstNonEmpty(byID[question.ProblemID].Subject, firstNonEmpty(run.req.Subject, "数学"))
+			if !seen[subject] {
+				subjects = append(subjects, subject)
+				seen[subject] = true
+			}
+		}
+		input.Metadata.Subject = strings.Join(subjects, "、")
+	}
+	source, id, err := o.deps.gradingTeachingReportSourceImage(ctx, job, *artifact, run.req.SourcePageAssetID)
 	if err != nil {
 		return err
 	}
@@ -123,7 +137,6 @@ func (o *GradingOrchestrator) freezeGradingTeachingReport(ctx context.Context, r
 	}
 	media := source
 	mediaImage := originalImage
-	id := run.req.SourcePageAssetID
 	if artifact.HasAnnotatedAsset() {
 		if run.result == nil || run.result.AnnotatedImage == nil {
 			return fmt.Errorf("report annotated image is unavailable")
@@ -178,6 +191,21 @@ func (o *GradingOrchestrator) freezeGradingTeachingReport(ctx context.Context, r
 	return nil
 }
 
+func (d Deps) gradingTeachingReportSourceImage(ctx context.Context, job GradingJobView, artifact k12.GradingFinalArtifact, pageID string) (DeliveryAttachment, string, error) {
+	if job.Fields.SourceKind != PracticeReturnGradingSourceKind {
+		source, _, err := d.gradingFinalArtifactImageSource(ctx, artifact)
+		return source, pageID, err
+	}
+	ready, err := d.practiceReturnSourceImage(ctx, job)
+	if err != nil {
+		return DeliveryAttachment{}, "", err
+	}
+	if pageID != "" && pageID != ready.Metadata.PageAssetID {
+		return DeliveryAttachment{}, "", fmt.Errorf("%w: practice report page differs from its return", ErrGradingFinalizationIncomplete)
+	}
+	return DeliveryAttachment{Data: ready.Data, MIME: ready.Metadata.MediaType}, ready.Metadata.PageAssetID, nil
+}
+
 func (d Deps) gradingTeachingReportPrintRequest(ctx context.Context, artifact k12.GradingFinalArtifact, title string) (PreparePrintableArtifactRequest, error) {
 	var snapshot TeachingReportFrozenSnapshot
 	if err := json.Unmarshal([]byte(artifact.ReportSnapshotJSON), &snapshot); err != nil {
@@ -190,8 +218,16 @@ func (d Deps) gradingTeachingReportPrintRequest(ctx context.Context, artifact k1
 	if err != nil || canonical != artifact.CanonicalMarkdown {
 		return PreparePrintableArtifactRequest{}, fmt.Errorf("frozen report canonical content differs from its final artifact")
 	}
+	job, err := d.GetGradingJob(ctx, artifact.AgentName, artifact.JobID)
+	if err != nil {
+		return PreparePrintableArtifactRequest{}, err
+	}
 	assets := make(map[string]TeachingReportAsset)
 	for _, page := range snapshot.Report.SourcePages {
+		original, _, err := d.gradingTeachingReportSourceImage(ctx, job, artifact, page.AssetID)
+		if err != nil {
+			return PreparePrintableArtifactRequest{}, err
+		}
 		if page.AssetID == artifact.AnnotatedAssetID && artifact.HasAnnotatedAsset() {
 			media, err := d.Records.OpenGradingFinalAnnotatedAsset(ctx, artifact.AgentName, artifact.ArtifactID)
 			if err != nil {
@@ -199,15 +235,7 @@ func (d Deps) gradingTeachingReportPrintRequest(ctx context.Context, artifact k1
 			}
 			assets[page.AssetID] = TeachingReportAsset{Data: media.Data, MIME: media.MIME}
 		} else {
-			media, _, err := d.gradingFinalArtifactImageSource(ctx, artifact)
-			if err != nil {
-				return PreparePrintableArtifactRequest{}, err
-			}
-			assets[page.AssetID] = TeachingReportAsset{Data: media.Data, MIME: media.MIME}
-		}
-		original, _, err := d.gradingFinalArtifactImageSource(ctx, artifact)
-		if err != nil {
-			return PreparePrintableArtifactRequest{}, err
+			assets[page.AssetID] = TeachingReportAsset{Data: original.Data, MIME: original.MIME}
 		}
 		asset := assets[page.AssetID]
 		display, err := d.gradingFinalPDFMedia(ctx, artifact, original, DeliveryAttachment{Data: asset.Data, MIME: asset.MIME})

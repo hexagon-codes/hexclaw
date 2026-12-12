@@ -544,12 +544,17 @@ func (o *GradingOrchestrator) assessDurablePhotoItem(
 			return commitGradingAssessmentItem(ctx, deps, job, q, item, "", "", "",
 				k12storage.GradingAssessmentEffects{})
 		}
-		mode, independentReference = PhotoModeSolve, true
+		// 解题模式已获得完整题面的参考解时，没有学生作答需要判定。
+		// 批改或只恢复了部分设问的参考解仍保留未判，不由答案存在推断批改结论。
+		independentReference = !question.completesSolveRequest(req, q)
+		mode = PhotoModeSolve
 		referenceQuestion = question.question
 		if question.worksheet != nil {
 			ctx = elementarymath.WithWorksheetEvidence(ctx, question.question, *question.worksheet)
 		}
-		if !photoPracticeUnmatched(item) {
+		if !independentReference {
+			item.Status, item.Warning = "", ""
+		} else if !photoPracticeUnmatched(item) {
 			item.Warning = unclearHandwritingReferenceWarning
 		}
 	}
@@ -560,6 +565,10 @@ func (o *GradingOrchestrator) assessDurablePhotoItem(
 	}
 	if k12.UsesWorksheetQuantities(job.Fields.ModelSnapshot.QuantityAnswerPolicy) && gradeReq.SolveOutputVersion == SolveOutputWithTeachingReportV2 && gradeReq.Subject == "数学" {
 		gradeReq.ParentTeachingContract += travelReportTargets(firstNonEmpty(gradeReq.SourceProblem, gradeReq.Problem))
+		if diagramLabelsOnly(q) && req.ImageScope != nil && req.ImageScope.SolveInstructionPolicy == k12.RecognitionCurrentSolveInstruction {
+			// 照片中的等长、直角等画法可能只是示意，不能从像素比例推出唯一结论。
+			gradeReq.ParentTeachingContract += "\n本题只有图形和尺寸标注。区分题中给定、可以推出和按示意图约定的条件。若计算依赖没有文字或符号明确标出的形状、等长关系或角度，请在解法开头和快速答案的 conditions 中写明采用的假设，再给有条件的结果和讲法。没有标单位时使用相应的长度、面积或体积单位称谓，不补造具体单位。"
+		}
 	}
 	if finalAnswerOnly {
 		receipt := *q.FinalAnswerReceipt

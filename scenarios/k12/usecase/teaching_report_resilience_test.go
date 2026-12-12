@@ -118,6 +118,258 @@ func reportResilienceDepsForProblem(t *testing.T, problem, solution string) (Dep
 	return d, solver, *asset
 }
 
+type subjectTeachingFreezer struct{ fakeSolver }
+
+func (subjectTeachingFreezer) FreezeReportSolveTeachingContext(_ context.Context, subject, grade string) (string, []skill.ContextReceipt, error) {
+	return subject + "/" + grade, []skill.ContextReceipt{{Name: subject, Status: "prepared"}}, nil
+}
+
+func TestPhotoTeachingUsesRecognizedSubjectAfterRestart(t *testing.T) {
+	req := PhotoGradeRequest{ImageScope: &k12.RecognitionImageScopeInputV1{Version: k12.RecognitionImageScopeVersionV1}, Grade: "六年级上", TeachingReport: &TeachingReportTaskSnapshot{}}
+	if err := freezePhotoTeaching(t.Context(), subjectTeachingFreezer{}, &req); err != nil {
+		t.Fatal(err)
+	}
+	payload, err := json.Marshal(gradingRunFile{TeachingReport: req.TeachingReport})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var restored gradingRunFile
+	if err := json.Unmarshal(payload, &restored); err != nil {
+		t.Fatal(err)
+	}
+	req.TeachingReport = restored.TeachingReport
+	for _, subject := range []string{"数学", "语文", "数学", "物理", "化学"} {
+		one := photoItemGradeRequest(req, RecognizedQuestion{Subject: subject, Question: "读题"})
+		if one.ParentTeachingContract != subject+"/六年级上" || len(one.ParentTeachingSkillSnapshot) != 1 || one.ParentTeachingSkillSnapshot[0].Name != subject {
+			t.Fatalf("mixed page leaked another subject: %s", subject)
+		}
+		one.ParentTeachingSkillSnapshot[0].Status = "loaded"
+		if req.TeachingReport.Subjects[subject].Skills[0].Status != "prepared" {
+			t.Fatal("an item mutated the frozen page")
+		}
+	}
+	req.TeachingReport.Subjects = nil
+	req.ParentTeachingContract = "legacy"
+	if photoItemGradeRequest(req, RecognizedQuestion{Subject: "语文"}).ParentTeachingContract != "legacy" {
+		t.Fatal("old contract upgraded on replay")
+	}
+}
+
+func TestPhotoTeachingUsesPracticeSubjectWithoutImageScope(t *testing.T) {
+	runDir := t.TempDir()
+	o := newParallelAnchorOrchestrator(t, &countingRecognizer{}, nil, WithGradingRunDir(runDir))
+	o.deps.Solver, o.deps.TeachingReportResources = subjectTeachingFreezer{}, reportResilienceResources{}
+	if _, err := o.deps.Records.PatchLegacyProfile(t.Context(), "mingming", k12.ChildProfile{GradeTerm: "六年级上"}, o.deps.now()); err != nil {
+		t.Fatal(err)
+	}
+	job, created, err := o.StartPhotoGradingJob(t.Context(), StartPhotoGradingInput{
+		SourceKind: PracticeReturnGradingSourceKind, SourceKey: "paper:return",
+		Photo: PhotoGradeRequest{
+			AgentName: "mingming", Image: validPNGFixture(t, "practice"), TaskIntent: PhotoTaskCompletedHomework,
+			PracticePaperSize: 1, PracticeReferences: []PracticeGradingReference{{
+				ItemID: "item", PracticeProblemID: "p1", PaperSeq: 1, Subject: "语文", QuestionMarkdown: "辨认修辞手法",
+			}},
+		},
+	})
+	if err != nil || !created {
+		t.Fatalf("create practice grading job: %v", err)
+	}
+	restarted := trackGradingOrchestrator(t, NewGradingOrchestrator(o.deps, orchestratorSnapshotResolver, WithGradingRunDir(runDir)))
+	run, err := restarted.ensureRun(t.Context(), job.Record.RecordID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := run.req
+	if req.SolveOutputVersion != SolveOutputWithTeachingReportV2 || len(req.PracticeReferences) != 1 {
+		t.Fatal("lost frozen report or practice reference on restart")
+	}
+	req.practiceReference = &req.PracticeReferences[0]
+	one := photoItemGradeRequest(req, RecognizedQuestion{Subject: "数学"})
+	if one.Subject != "语文" || one.Grade != "六年级上" || one.ParentTeachingContract != "语文/六年级上" ||
+		len(one.ParentTeachingSkillSnapshot) != 1 || one.ParentTeachingSkillSnapshot[0].Name != "语文" {
+		t.Fatalf("practice reference did not select the frozen subject and grade: %s, %s, %s", one.Subject, one.Grade, one.ParentTeachingContract)
+	}
+	req.practiceReference = &PracticeGradingReference{QuestionMarkdown: "辨认修辞手法"}
+	if one = photoItemGradeRequest(req, RecognizedQuestion{Subject: "语文"}); one.Subject != "语文" || one.ParentTeachingContract != "语文/六年级上" {
+		t.Fatal("practice without a subject lost the recognized subject")
+	}
+	explicit := PhotoGradeRequest{Subject: "数学", Grade: "六年级上", TeachingReport: &TeachingReportTaskSnapshot{}}
+	if err := freezePhotoTeaching(t.Context(), subjectTeachingFreezer{}, &explicit); err != nil {
+		t.Fatal(err)
+	}
+	if explicit.TeachingReport.Subjects != nil || explicit.ParentTeachingContract != "数学/六年级上" {
+		t.Fatal("explicit subject lost its single frozen contract")
+	}
+}
+
+type practiceReportSolver struct {
+	subjectTeachingFreezer
+	subject, grade, contract string
+	identity                 skill.InvocationContext
+}
+
+func (s *practiceReportSolver) SolveSubject(ctx context.Context, subject, _ string, grade, _ string) (SolveResult, error) {
+	version, contract := SolveTeachingRequest(ctx)
+	s.subject, s.grade, s.contract = subject, grade, contract
+	s.identity = skill.CurrentInvocation(ctx)
+	const step = "把河水比作玉带，二者都细长而弯曲。"
+	const solution = step + "\n答案：比喻"
+	guide := &ParentTeachingGuide{Answer: "比喻", FullSolutionSteps: []string{step}, GradeLevelMethod: "找相似点。",
+		LikelyMistakes: []string{"不要把比喻当成拟人。"}, ParentTeachingSequence: []string{"找出被比作玉带的事物。"},
+		FollowUpQuestions: []string{"河水和玉带哪里相像？"}, CheckingMethod: "对照原文核对两个事物。",
+		ReportContent: &TeachingReportContentDraft{Version: TeachingReportContentContractVersion,
+			Items:    []TeachingReportDraftItem{{ProblemID: "current", ShortTitle: "辨认修辞", Answers: []TeachingReportDraftAnswer{{ID: "answer", Text: "比喻"}}}},
+			Sections: []TeachingReportDraftSection{{ID: "lesson", Title: "找相似点", ProblemIDs: []string{"current"}, Blocks: []TeachingReportDraftBlock{{ID: "one", ProblemIDs: []string{"current"}, Text: step}}}}}}
+	return SolveResult{Solution: solution, Evidence: SolveEvidence{Verdict: VerdictUnverifiable, EvidenceType: EvidenceNone},
+		Generation: &SolveGeneration{OutputVersion: version, ParentGuideCandidate: guide, GuideAudit: "VALID", SourceSolutionDigest: teachingReportResourceDigest([]byte(solution))}}, nil
+}
+
+// 创建与执行使用不同的编排器，后台只能从持久任务恢复图片和身份。
+type restartedPracticeGrading struct {
+	*GradingOrchestrator
+	creator *GradingOrchestrator
+}
+
+func (g restartedPracticeGrading) StartPhotoGradingJob(ctx context.Context, in StartPhotoGradingInput) (GradingJobView, bool, error) {
+	return g.creator.StartPhotoGradingJob(ctx, in)
+}
+
+// 通过真实组卷、回传、评估和终稿存储，核对原卷、识读和重印各自的来源。
+func TestPracticeReturnReportKeepsOriginalPageSubjectAndTerm(t *testing.T) {
+	t.Setenv("HEXCLAW_ASSET_ROOT", t.TempDir())
+	ctx := t.Context()
+	const agent, problem = "mingming", "河水像一条玉带，用了什么修辞手法？"
+	confidence := .99
+	rec := &countingRecognizer{questions: []RecognizedQuestion{{Subject: "数学", Question: problem, RawTranscription: problem,
+		CanonicalMarkdown: problem, EvidenceTranscriptions: []string{problem, problem}, RecognitionConfidence: &confidence,
+		SourceNumberPath: []string{"1"}, DisplayLabel: "1", SourceWidth: 2, SourceHeight: 2, KnowledgePoints: []string{"修辞"},
+		AnswerState: AnswerStatePresent, StudentAnswer: "比喻", AnswerRawTranscription: "比喻", AnswerCanonicalMarkdown: "比喻", AnswerEvidenceTranscriptions: []string{"比喻", "比喻"}}}}
+	o := newParallelAnchorOrchestrator(t, rec, nil, WithGradingRunDir(t.TempDir()))
+	d, solver := &o.deps, &practiceReportSolver{}
+	d.Solver, d.Grader, d.TeachingReportResources = solver, fakeGrader{outcome: GradeOutcome{Verdict: VerdictUnverifiable}}, reportResilienceResources{}
+	d.GradingBudgetSnapshot, d.TextbookOwnerID = orchestratorTestBudget(), DefaultLocalOwnerScope
+	d.PhotoAnnotator = coveragePNGAnnotator{data: validPNGFixture(t, "annotation")}
+	setGrade := func(grade string) {
+		t.Helper()
+		profile, err := d.Records.PatchLegacyProfile(ctx, agent, k12.ChildProfile{GradeTerm: grade}, d.now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := d.Profiles.SaveProfile(ctx, agent, profile); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setGrade("六年级上")
+	item := k12.PracticeItem{ItemID: "language", Subject: "语文", AddedVia: k12.PracticeAddedViaSingleVariant, QuestionMarkdown: problem,
+		ExpectedAnswerMarkdown: "比喻", VerificationStatus: k12.PracticeItemVerified, VerificationEvidence: "核对修辞示例"}
+	setID, _, err := d.AddToBasket(ctx, agent, "practice", item)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := d.FinalizeBasket(ctx, agent, setID, "print"); err != nil {
+		t.Fatal(err)
+	}
+	setGrade("六年级下")
+	ready, err := (&PageAssetRepository{Records: d.Records}).Persist(ctx, "registered-practice-owner", agent, validPNGFixture(t, "practice return"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec.questions[0].PageAssetID = ready.Metadata.PageAssetID
+	const returnID = "return:one"
+	if _, err := d.SubmitReturn(ctx, agent, setID, returnID, ready.Metadata.PageAssetID, []string{item.ItemID}); err != nil {
+		t.Fatal(err)
+	}
+	restarted := trackGradingOrchestrator(t, NewGradingOrchestrator(*d, orchestratorSnapshotResolver, WithGradingRunDir(o.runDir)))
+	grading := restartedPracticeGrading{GradingOrchestrator: restarted, creator: o}
+	if err := (&PracticeReturnRegradeCoordinator{Deps: d, Grading: grading}).Process(ctx, agent, setID, returnID); err != nil {
+		t.Fatal(err)
+	}
+	view, err := d.GetPracticeSet(ctx, agent, setID)
+	if err != nil || len(view.Fields.ReturnAssets) != 1 {
+		t.Fatalf("practice return missing: %v", err)
+	}
+	ret := view.Fields.ReturnAssets[0]
+	receipts, err := d.Records.ListEffectiveGradingAssessments(ctx, agent, ret.RegradeJobID)
+	if err != nil || len(receipts) != 1 || solver.identity.AuthenticatedUserID != ready.Metadata.OwnerScope ||
+		solver.identity.RequestID != ret.RegradeJobID || solver.identity.RoutedAgentName != agent ||
+		solver.identity.ToolCallID == "" || solver.identity.ToolCallID != receipts[0].SolveInvocationID {
+		t.Fatalf("practice execution lost its registered owner or durable invocation: %v", err)
+	}
+	if solver.subject != item.Subject || solver.grade != "六年级上" || !strings.HasPrefix(solver.contract, "语文/六年级上") ||
+		ret.RegradeStatus != k12.PracticeRegradeNeedsReview {
+		t.Fatalf("unexpected solve or assessment: %q %q %q", solver.subject, solver.grade, ret.RegradeStatus)
+	}
+	photo, ok := restarted.PhotoResult(ret.RegradeJobID)
+	if !ok || len(photo.Items) != 1 || photo.Items[0].Recognized.Subject != "数学" || photo.Items[0].PracticeItemID != item.ItemID {
+		t.Fatal("practice matching changed the original recognition")
+	}
+	artifact, err := d.Records.GetGradingFinalArtifactByJob(ctx, agent, ret.RegradeJobID)
+	if err != nil || artifact.TeachingReport == nil || artifact.TeachingReport.Metadata.Subject != item.Subject ||
+		artifact.TeachingReport.Metadata.GradeTerm != "六年级上" || len(artifact.TeachingReport.SourcePages) != 1 {
+		t.Fatalf("report lost the frozen practice identity: %v", err)
+	}
+	page := artifact.TeachingReport.SourcePages[0]
+	req, err := d.gradingFinalArtifactPrintRequest(ctx, artifact, "")
+	if err != nil || req.TeachingReport == nil || page.AssetID != ready.Metadata.PageAssetID ||
+		page.SourceDigest != teachingReportResourceDigest(ready.Data) || !bytes.Equal(req.TeachingReport.Assets[page.AssetID].Data, ready.Data) {
+		t.Fatalf("reprint lost the original return page: %v", err)
+	}
+	job, err := d.GetGradingJob(ctx, agent, ret.RegradeJobID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrong := *job.Record
+	wrong.RecordID = "unrelated"
+	job.Record = &wrong
+	invocation, err := d.Records.GetGradingItemInvocation(ctx, agent, receipts[0].SolveInvocationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := restarted.gradingExecutionContext(ctx, job, invocation); err == nil {
+		t.Fatal("another job acquired the return identity")
+	}
+	wrong.RecordID, wrong.AgentName = ret.RegradeJobID, "eval-agent"
+	if _, err := restarted.gradingExecutionContext(ctx, job, invocation); err == nil {
+		t.Fatal("another agent acquired the return identity")
+	}
+	t.Setenv("HEXCLAW_ASSET_ROOT", t.TempDir())
+	if _, err := d.gradingFinalArtifactPrintRequest(ctx, artifact, ""); err == nil {
+		t.Fatal("missing practice image accepted for reprint")
+	}
+}
+
+func TestLanguageGuideRepairRequiresBoundJointRejection(t *testing.T) {
+	const solution = "答案：比喻。"
+	digest := teachingReportResourceDigest([]byte(solution))
+	req := GradeRequest{Subject: "语文", SolveOutputVersion: SolveOutputWithTeachingReportV2}
+	solved := SolveHomeworkResult{Solution: solution, Evidence: SolveEvidence{SolverOutputDigest: digest, Verdict: VerdictUnverifiable, EvidenceType: EvidenceNone},
+		Generation: &SolveGeneration{OutputVersion: req.SolveOutputVersion, SourceSolutionDigest: digest, GuideAudit: "INVALID", ParentGuideCandidate: &ParentTeachingGuide{Answer: "比喻"}}}
+	if !needsLanguageTeachingReview(req, solved) {
+		t.Fatal("non-numeric reading task skipped the independent guide audit")
+	}
+	solved.Evidence.SolverOutputDigest = ""
+	if !needsLanguageTeachingReview(req, solved) {
+		t.Fatal("an open response without numeric execution lost its source-bound audit")
+	}
+	solved.Evidence.SolverOutputDigest = digest
+	for _, change := range []func(*GradeRequest, *SolveHomeworkResult){
+		func(r *GradeRequest, s *SolveHomeworkResult) { r.Subject = "数学" },
+		func(r *GradeRequest, s *SolveHomeworkResult) { s.Generation.GuideAudit = "NOT_PROVIDED" },
+		func(r *GradeRequest, s *SolveHomeworkResult) { s.Evidence.Verdict = VerdictDisagree },
+		func(r *GradeRequest, s *SolveHomeworkResult) { s.Generation.SourceSolutionDigest = "other" },
+		func(r *GradeRequest, s *SolveHomeworkResult) {
+			s.Evidence.SolverOutputDigest = teachingReportResourceDigest([]byte("another"))
+		},
+	} {
+		r, s, g := req, solved, *solved.Generation
+		s.Generation = &g
+		change(&r, &s)
+		if needsLanguageTeachingReview(r, s) {
+			t.Fatal("a conflicting, unrelated or missing audit started repair")
+		}
+	}
+}
+
 func TestTeachingReportFailurePreservesVerifiedResultAndReceipts(t *testing.T) {
 	for _, tc := range []struct {
 		name                    string

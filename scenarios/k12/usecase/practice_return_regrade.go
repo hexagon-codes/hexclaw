@@ -165,6 +165,7 @@ func (c *PracticeReturnRegradeCoordinator) Process(
 	job, _, err := c.Grading.StartPhotoGradingJob(ctx, StartPhotoGradingInput{
 		Photo: PhotoGradeRequest{
 			AgentName:          agentName,
+			Grade:              view.Fields.GradeTerm,
 			SourceSession:      view.Record.SourceSession,
 			Image:              image,
 			TaskIntent:         PhotoTaskCompletedHomework,
@@ -240,6 +241,38 @@ func (c *PracticeReturnRegradeCoordinator) Process(
 			return runErr
 		}
 	}
+}
+
+// 回传原图由同一份练习集的回传记录绑定。重印只读这份已登记的图片，不使用后来的回传或批注图。
+func (d Deps) practiceReturnSourceImage(ctx context.Context, job GradingJobView) (ReadyPageAsset, error) {
+	key := gradingSourceKeyFromIdempotencyKey(job.Fields)
+	setID, returnID, ok := strings.Cut(key, ":")
+	if !ok || setID == "" || returnID == "" || job.Fields.SourceKind != PracticeReturnGradingSourceKind ||
+		k12.BuildGradingIdempotencyKey(PracticeReturnGradingSourceKind, key, job.Fields.ConfirmedVersion) != job.Fields.IdempotencyKey {
+		return ReadyPageAsset{}, fmt.Errorf("%w: invalid practice return source", ErrGradingFinalizationIncomplete)
+	}
+	view, err := d.GetPracticeSet(ctx, job.Record.AgentName, setID)
+	if err != nil {
+		return ReadyPageAsset{}, err
+	}
+	for _, ret := range view.Fields.ReturnAssets {
+		if ret.ReturnID != returnID || ret.RegradeJobID != job.Record.RecordID {
+			continue
+		}
+		owner, err := d.Records.ReadyPageAssetOwnerForAgent(ctx, job.Record.AgentName, ret.AssetID)
+		if err != nil {
+			return ReadyPageAsset{}, err
+		}
+		image, err := (&PageAssetRepository{Records: d.Records}).OpenReady(ctx, owner, job.Record.AgentName, ret.AssetID)
+		if err != nil {
+			return ReadyPageAsset{}, err
+		}
+		if !photoSubmissionMatchesRequest(job.Fields.SubmissionID, image.Data, job.Fields.SourceKind, key) {
+			return ReadyPageAsset{}, fmt.Errorf("%w: practice return image differs from the submission", ErrGradingFinalizationIncomplete)
+		}
+		return image, nil
+	}
+	return ReadyPageAsset{}, fmt.Errorf("%w: missing practice return binding", ErrGradingFinalizationIncomplete)
 }
 
 func (c *PracticeReturnRegradeCoordinator) projectCompleted(

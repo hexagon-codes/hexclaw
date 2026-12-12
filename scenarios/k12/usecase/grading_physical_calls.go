@@ -1518,12 +1518,23 @@ func stableGradingPhysicalInvocationID(
 
 // 两种执行入口在发送前共用持久身份桥，恢复时不借用当前请求或全局默认归属。
 func (o *GradingOrchestrator) gradingExecutionContext(ctx context.Context, job GradingJobView, invocation k12.GradingItemInvocation) (context.Context, error) {
-	if job.Fields.SourceKind != "image_task" {
+	var owner string
+	switch job.Fields.SourceKind {
+	case "image_task":
+		var err error
+		owner, err = resolveGradingGroundingTextbookOwner(ctx, o.deps, job)
+		if err != nil {
+			return nil, err
+		}
+	case PracticeReturnGradingSourceKind:
+		// 后台复批没有交互请求，只从当前任务已绑定并核验的回传原图取得归属。
+		source, err := o.deps.practiceReturnSourceImage(ctx, job)
+		if err != nil {
+			return nil, err
+		}
+		owner = source.Metadata.OwnerScope
+	default:
 		return ctx, nil
-	}
-	owner, err := resolveGradingGroundingTextbookOwner(ctx, o.deps, job)
-	if err != nil {
-		return nil, err
 	}
 	ctx = skill.WithAuthenticatedUser(ctx, owner)
 	ctx = skill.WithRoutedAgent(ctx, job.Record.AgentName)

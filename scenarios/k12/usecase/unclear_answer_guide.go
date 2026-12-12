@@ -21,6 +21,9 @@ const unclearHandwritingReferenceWarning = "The handwriting could not be reliabl
 
 // 只在求解评估副本中移除学生作答风险；题干、父材料与缺损来源仍须独立可靠。
 func independentReferenceAnswerEligible(req PhotoGradeRequest, q RecognizedQuestion) bool {
+	if req.practiceReference == nil && diagramLabelsOnly(q) {
+		return false
+	}
 	if q.Subject == "语文" && q.ImageSourceContext != nil && q.ImageSourceContext.PrintedQuestionReceipt != nil {
 		// 批改中的参考解复用已持久核验的印刷证明，原作答与批改风险保持。
 		printed := cloneRecognizedQuestions([]RecognizedQuestion{q})[0]
@@ -44,6 +47,11 @@ func independentReferenceAnswerEligible(req PhotoGradeRequest, q RecognizedQuest
 	removeHandwritingGapMarkersForReference(&printed)
 	printedConflict := questionEvidenceTranscriptionsConflictForInitialReadMode(printed, req.InitialReadMode)
 	consistentPrintedReadings := len(printed.EvidenceTranscriptions) >= 2 && !printedConflict
+	// 两次同题印刷证据一致且所有缺口都明确归属笔迹时，作答区覆盖只能影响批改。
+	scopedWriting := consistentPrintedReadings && q.Subject == "数学" && q.ImageSourceContext != nil &&
+		q.ImageSourceContext.SourceComparisonPolicy == k12.RecognitionImageSourceComparisonPolicyV3 &&
+		(len(q.ImageSourceContext.Recoveries) > 0 || q.AnswerState == AnswerStateUnclear) &&
+		!slices.ContainsFunc(q.ImageSourceContext.Recoveries, func(r k12.RecognitionImageSourceRecoveryV1) bool { return r.Gap.Kind != "handwriting" })
 	onlyHandwritingSignals := len(q.OCRSignals) > 0 && !printedConflict
 	for _, signal := range q.OCRSignals {
 		onlyHandwritingSignals = onlyHandwritingSignals && handwritingOnlySourceSignal(signal)
@@ -56,6 +64,9 @@ func independentReferenceAnswerEligible(req PhotoGradeRequest, q RecognizedQuest
 	}
 	printed.OCRSignals = nil
 	for _, signal := range q.OCRSignals {
+		if scopedWriting && answerAreaRiskOnly(signal) && (len(q.ImageSourceContext.Recoveries) > 0 || strings.Contains(signal, "作答区") || strings.Contains(signal, "答题区")) {
+			continue
+		}
 		if (consistentPrintedReadings || onlyHandwritingSignals) && handwritingOnlySourceSignal(signal) {
 			continue
 		}
@@ -83,7 +94,7 @@ func projectReferencePrintReadings(q *RecognizedQuestion, adjudicationMayRepeatM
 		source.Version != k12.RecognitionImageScopeVersionV1 || source.ScopeDigest == "" || len(source.TargetIDs) != 1 {
 		return
 	}
-	parentheses := strings.NewReplacer("（", "(", "）", ")")
+	parentheses := strings.NewReplacer("（", "(", "）", ")", "＝", "=")
 	project := func(text string, allowMaterialSuffix bool) string {
 		lines := strings.Split(strings.TrimSpace(text), "\n")
 		for _, material := range source.Materials {
@@ -115,10 +126,12 @@ func projectReferencePrintReadings(q *RecognizedQuestion, adjudicationMayRepeatM
 				}
 			}
 			if allowMaterialSuffix && len(lines) == lineCount {
+				// 省略的只能是冻结材料的若干完整行。保留下来的整段可以重新换行；
+				// 核对数值分界和单位，绝不从局部题面中搜索、删除同值片段。
 				materialLines := strings.Split(unlabelled, "\n")
-				for first := 1; first < len(materialLines); first++ {
-					count := len(materialLines) - first
-					if count < len(lines) && k12.RecognitionSourceQuestionsEqualV1(strings.Join(lines[:count], "\n"), strings.Join(materialLines[first:], "\n")) {
+				for count := 1; count < len(lines); count++ {
+					observed := plainDiagramText(strings.Join(lines[:count], "\n"))
+					if matchesMaterialSuffix(observed, materialLines) {
 						lines = lines[count:]
 						break
 					}
@@ -129,14 +142,29 @@ func projectReferencePrintReadings(q *RecognizedQuestion, adjudicationMayRepeatM
 		local = referenceTypesetWorkLine.ReplaceAllString(local, "$1")
 		return mathWorkLineSuffix.ReplaceAllString(local, "$1")
 	}
-	q.RawTranscription = project(q.RawTranscription, false)
+	// 首读是整页观察，必须覆盖完整共享条件。复核和裁决的裁片才允许
+	// 复述材料的行后缀；当前转写也必须确实来自那份复核。
+	reviewed := adjudicationMayRepeatMaterialSuffix && len(q.EvidenceTranscriptions) == 3 && q.RawTranscription == q.EvidenceTranscriptions[1]
+	q.RawTranscription = project(q.RawTranscription, reviewed)
 	for i, reading := range q.EvidenceTranscriptions {
-		q.EvidenceTranscriptions[i] = project(reading, adjudicationMayRepeatMaterialSuffix && i == len(q.EvidenceTranscriptions)-1)
+		q.EvidenceTranscriptions[i] = project(reading, adjudicationMayRepeatMaterialSuffix && (i == len(q.EvidenceTranscriptions)-1 || i == 1 && reviewed))
 	}
 }
 
+func matchesMaterialSuffix(observed string, lines []string) bool {
+	if observed == "" {
+		return false
+	}
+	for i := 1; i < len(lines); i++ {
+		if k12.RecognitionSourceQuestionsEqualV1(observed, plainDiagramText(strings.Join(lines[i:], "\n"))) {
+			return true
+		}
+	}
+	return false
+}
+
 // 横线的排版宽度只在算式标签后的空作答区域有效，实际印出的尺寸、数字和算式照常比较。
-var referenceTypesetWorkLine = regexp.MustCompile(`((?:列式|算式)[：:])[ \t\x{3000}]*(?:\\\(\\underline\{\\hspace\{[0-9]+(?:\.[0-9]+)?(?:cm|mm|in|pt|em|ex)\}\}\\\))[ \t\x{3000}]*$`)
+var referenceTypesetWorkLine = regexp.MustCompile(`((?:列式|算式)[：:])[ \t\x{3000}]*\\\(\\underline\{(?:\\hspace\{[0-9]+(?:\.[0-9]+)?(?:cm|mm|in|pt|em|ex)\}|(?:\\q?quad\s*)+)\}\\\)[ \t\x{3000}]*$`)
 
 // FrozenSharedBlankReadingsAgree 比较已独立核实完整作答区域的三次读数。
 // 只投影当前小问实际归属的共享材料，原题、学生作答和每份物理观察均保持原样。
@@ -156,7 +184,7 @@ func FrozenSharedBlankReadingsAgree(plan k12.RecognitionLayoutPlanV2, target k12
 	if len(source.Materials) == 0 {
 		return false
 	}
-	var original string
+	var texts []string
 	for i, q := range readings {
 		if q.Subject != "数学" || !slices.Equal(q.SourceNumberPath, target.SourceNumberPath) || q.AnswerState != AnswerStateBlank ||
 			q.StudentAnswer != "" || q.AnswerRawTranscription != "" || q.AnswerCanonicalMarkdown != "" || len(q.OCRSignals) != 0 ||
@@ -168,13 +196,11 @@ func FrozenSharedBlankReadingsAgree(plan k12.RecognitionLayoutPlanV2, target k12
 		if !referenceNumberMatches(q, q.RawTranscription) {
 			return false
 		}
-		if i == 0 {
-			original = q.RawTranscription
-		} else if !k12.RecognitionSourceQuestionsEqualV1(original, q.RawTranscription) {
-			return false
-		}
+		texts = append(texts, q.RawTranscription)
+		readings[i] = q
 	}
-	return true
+	return k12.RecognitionFinalAnswerQuestionSourcesMatchV1(texts[:2], texts[2]) ||
+		scopedMaterialReadingsEquivalent(readings[0], texts[0], texts)
 }
 
 // 只在参考解的副本统一已定位手写区的未知占位，不替换任何已识别的字词、数值或条件。
@@ -287,6 +313,23 @@ func handwritingOnlySourceSignal(signal string) bool {
 type printedReference struct {
 	question  string
 	worksheet *elementarymath.TravelWorksheet
+	// 当前单图的印刷标注与附言已核验，只授权看图解题，不授权批改笔迹。
+	diagram bool
+}
+
+func (r printedReference) completesSolveRequest(req PhotoGradeRequest, q RecognizedQuestion) bool {
+	source := q.ImageSourceContext
+	if req.TaskIntent != PhotoTaskBlankWorksheet || req.practiceReference != nil || len(req.PracticeReferences) > 0 ||
+		source == nil || source.Action != "solve" || source.SourceComparisonPolicy != k12.RecognitionImageSourceComparisonPolicyV3 {
+		return false
+	}
+	if r.diagram {
+		return true
+	}
+	if r.question != "" && r.question != q.RawTranscription {
+		return false
+	}
+	return !slices.ContainsFunc(source.Recoveries, func(gap k12.RecognitionImageSourceRecoveryV1) bool { return gap.Gap.Kind != "handwriting" })
 }
 
 // 类型化恢复未复制观察明细时，只读取同任务同输入的冻结审计用于风险分离。
@@ -387,6 +430,15 @@ func (o *GradingOrchestrator) independentReferenceQuestion(ctx context.Context, 
 	if err != nil {
 		return printedReference{}, false, err
 	}
+	// 答案框相对实际裁决视图。只在这份局部副本中使用该视图，仍按原题区域裁图求解。
+	target := plan.Targets[targetIndex]
+	if target.AdjudicationRegion == nil {
+		return printedReference{}, false, nil
+	}
+	payload, err = k12.RecognitionLayoutAdjudicationSourceResponseV1(payload, *plan, target)
+	if err != nil {
+		return printedReference{}, false, err
+	}
 	if reviewWorksheet {
 		if question, eligible, err := o.referenceFromReviewedWorksheet(ctx, runtime, physicalCalls, q, targetIndex, proof.PhysicalInvocationID, payload); eligible || err != nil {
 			return question, eligible, err
@@ -398,6 +450,7 @@ func (o *GradingOrchestrator) independentReferenceQuestion(ctx context.Context, 
 		}) {
 		return printedReference{}, false, nil
 	}
+	q.SourceRegion = target.AdjudicationRegion
 	question, eligible := independentReferenceFromAdjudication(req, q, payload)
 	return printedReference{question: question}, eligible, nil
 }
@@ -420,10 +473,11 @@ func (o *GradingOrchestrator) referenceFromReviewedWorksheet(ctx context.Context
 		return printedReference{}, false, nil
 	}
 	target := plan.Targets[targetIndex]
-	for _, dep := range plan.Scope.Dependencies {
-		if slices.Contains(dep.ForOrders, target.ManifestOrder) {
-			return printedReference{}, false, nil
-		}
+	hasMaterial := slices.ContainsFunc(plan.Scope.Dependencies, func(dep k12.RecognitionImageScopeDependencyV1) bool {
+		return slices.Contains(dep.ForOrders, target.ManifestOrder)
+	})
+	if hasMaterial && len(plan.ObservedTargets) != 1 {
+		return printedReference{}, false, nil
 	}
 	handwritingGap := false
 	for _, gap := range plan.Scope.Gaps {
@@ -478,16 +532,22 @@ func (o *GradingOrchestrator) referenceFromReviewedWorksheet(ctx context.Context
 		}
 		*dest = payload
 	}
-	readings, ok := worksheetTargetReadings(initial, reviewed, target, alias, handwritingGap)
+	pair, ok := worksheetTargetObservations(initial, reviewed, target, alias)
 	if !ok || !printedNumberMatches(q.RawTranscription, target.SourceNumberPath) {
 		return printedReference{}, false, nil
 	}
+	if adjudication == "" {
+		if labels, verified := verifiedDiagramReference(plan, q, pair); verified {
+			return printedReference{question: labels, diagram: true}, true, nil
+		}
+	}
+	readings, textOK := worksheetReferenceTexts(pair, handwritingGap)
 	thirdLegible := true
 	if adjudication != "" {
-		if q.SourceRegion == nil {
+		if target.AdjudicationRegion == nil {
 			return printedReference{}, false, nil
 		}
-		observation, err := k12.ParseRecognitionFinalAnswerResponseV1(adjudication, *q.SourceRegion)
+		observation, err := k12.ParseRecognitionFinalAnswerResponseV1(adjudication, *target.AdjudicationRegion)
 		if err != nil || !observation.TargetOwnershipConfirmed {
 			return printedReference{}, false, nil
 		}
@@ -506,6 +566,11 @@ func (o *GradingOrchestrator) referenceFromReviewedWorksheet(ctx context.Context
 				return printedReference{}, false, nil
 			}
 			reading := observation.QuestionRawTranscription
+			if observation.QuestionCompleteAndLegible {
+				if labels, verified := verifiedDiagramReference(plan, q, append(pair, result.Items[0])); verified {
+					return printedReference{question: labels, diagram: true}, true, nil
+				}
+			}
 			thirdLegible = observation.QuestionCompleteAndLegible || len(signals) > 0 && worksheetReadingAllowsReference(reading, signals, false)
 			if !thirdLegible {
 				if prefix, ok := worksheetBeforeObscuredLastBlank(reading, signals); ok {
@@ -517,6 +582,9 @@ func (o *GradingOrchestrator) referenceFromReviewedWorksheet(ctx context.Context
 			readings = append(readings, reading)
 		}
 	}
+	if !textOK || hasMaterial || diagramLabelsOnly(q) {
+		return printedReference{}, false, nil
+	}
 	ref, ok := corroboratedPrintedReference(q.RawTranscription, target, readings, thirdLegible)
 	return ref, ok, nil
 }
@@ -525,9 +593,10 @@ type worksheetReading struct {
 	Kind        string `json:"kind"`
 	TargetID    string `json:"target_id"`
 	Recognition struct {
-		Question string   `json:"question"`
-		Subject  string   `json:"subject"`
-		Signals  []string `json:"ocr_signals"`
+		Question   string   `json:"question"`
+		Subject    string   `json:"subject"`
+		Signals    []string `json:"ocr_signals"`
+		Confidence float64  `json:"recognition_confidence"`
 	} `json:"recognition"`
 }
 
@@ -583,7 +652,7 @@ func printedNumberMatches(text string, path []string) bool {
 	return number == normalize(path[len(path)-1])
 }
 
-func worksheetTargetReadings(initial, reviewed string, target k12.RecognitionLayoutTargetV2, alias string, handwritingGap bool) ([]string, bool) {
+func worksheetTargetObservations(initial, reviewed string, target k12.RecognitionLayoutTargetV2, alias string) ([]worksheetReading, bool) {
 	entries, err := k12.CanonicalRecognitionLayoutInitialReadEntriesV1(initial)
 	if err != nil || target.ManifestOrder < 1 || target.ManifestOrder > len(entries) {
 		return nil, false
@@ -608,12 +677,19 @@ func worksheetTargetReadings(initial, reviewed string, target k12.RecognitionLay
 	if len(pair) != 2 {
 		return nil, false
 	}
-	var readings []string
 	for _, read := range pair {
 		value := strings.TrimSpace(read.Recognition.Question)
 		if read.Kind != "question" || read.Recognition.Subject != "数学" || value == "" || !printedNumberMatches(value, target.SourceNumberPath) {
 			return nil, false
 		}
+	}
+	return pair, true
+}
+
+func worksheetReferenceTexts(pair []worksheetReading, handwritingGap bool) ([]string, bool) {
+	var readings []string
+	for _, read := range pair {
+		value := strings.TrimSpace(read.Recognition.Question)
 		if !worksheetReadingAllowsReference(value, read.Recognition.Signals, handwritingGap) {
 			var ok bool
 			value, ok = worksheetBeforeObscuredLastBlank(value, read.Recognition.Signals)
@@ -631,7 +707,7 @@ func corroboratedPrintedReference(source string, target k12.RecognitionLayoutTar
 		return printedReference{}, false
 	}
 	plain := func(s string) string {
-		s = k12.RecognitionQuestionSourceTextV1(s, target.SourceNumberPath, target.DisplayLabel)
+		s = plainDiagramText(k12.RecognitionQuestionSourceTextV1(s, target.SourceNumberPath, target.DisplayLabel))
 		if at := strings.IndexAny(s, "？?"); at >= 0 && elementarymath.IsTravelRateSource(s[:at]) {
 			_, size := utf8.DecodeRuneInString(s[at:])
 			head, tail := s[:at+size], strings.TrimSpace(s[at+size:])
@@ -675,7 +751,7 @@ func corroboratedPrintedReference(source string, target k12.RecognitionLayoutTar
 
 // 仅肯定印刷内容清楚的完整分句可忽略。剩余分句按各自的题面和笔迹来源判断。
 var worksheetPrintedAnswerFrame = regexp.MustCompile(`(?:预印|印刷)(?:的)?(?:答题框|作答框|填空框|方框|括号|横线|分数线|空格)`)
-var worksheetHandwritingTerms = strings.NewReplacer("可辨认的填字", "可辨认的手写答案", "是否有填写", "是否有手写作答", "填写内容", "手写作答内容")
+var worksheetHandwritingTerms = strings.NewReplacer("可辨认的填字", "可辨认的手写答案", "是否有填写", "是否有手写作答", "填写内容", "手写作答内容", "手写算式", "手写作答")
 var worksheetAnswerSlotLocation = regexp.MustCompile(`(?:末尾|题末|底部|最后)[^，。；,;]*(?:填空|答题框|作答栏|空格|一格)`)
 var worksheetWritingMention = regexp.MustCompile(`(?i)手写|笔迹|笔画|填字|填写|填答|作答|墨迹|填空[中内]|答案[栏框]|handwrit|filled answer|answer box`)
 
@@ -954,7 +1030,7 @@ func independentReferenceFromAdjudication(req PhotoGradeRequest, q RecognizedQue
 	printed.EvidenceTranscriptions = append(printed.EvidenceTranscriptions, observed.QuestionRawTranscription)
 	printed.RecognitionConfidence = envelope.Items[0].Recognition.Confidence
 	printed.OCRSignals = envelope.Items[0].Recognition.OCRSignals
-	if len(source.Recoveries) == 0 && observed.QuestionCompleteAndLegible && req.practiceReference == nil &&
+	if observed.QuestionCompleteAndLegible && req.practiceReference == nil &&
 		q.ProblemKind == ProblemKindStandalone && len(q.SourceNumberPath) >= 2 && !q.parentSourceUnclear &&
 		q.RecognitionConfidence != nil && *q.RecognitionConfidence >= ocrConfidenceConfirmationThreshold &&
 		slices.ContainsFunc(source.Materials, sharedReferenceMaterial) {

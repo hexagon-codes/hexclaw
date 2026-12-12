@@ -36,6 +36,11 @@ func originalTeachingReportFixture(t *testing.T, sources ...[]byte) (Deps, *Imag
 
 func originalTeachingReportFixtureWithRegion(t *testing.T, region *k12.SourcePixelRegion, sources ...[]byte) (Deps, *ImageTaskCoordinator, *GradingOrchestrator, k12.GradingFinalArtifact, []byte) {
 	t.Helper()
+	return originalTeachingReportForSubject(t, "数学", region, sources...)
+}
+
+func originalTeachingReportForSubject(t *testing.T, subject string, region *k12.SourcePixelRegion, sources ...[]byte) (Deps, *ImageTaskCoordinator, *GradingOrchestrator, k12.GradingFinalArtifact, []byte) {
+	t.Helper()
 	t.Setenv("HEXCLAW_ASSET_ROOT", t.TempDir())
 	d, _, _ := reportResilienceDeps(t)
 	teaching := &reportResilienceTeaching{validContent: true}
@@ -71,7 +76,7 @@ func originalTeachingReportFixtureWithRegion(t *testing.T, region *k12.SourcePix
 	}}}
 	d.Recognizer = recognizer
 	req := orchestratorPhotoRequest()
-	req.Subject, req.TaskIntent, req.Image = "数学", PhotoTaskCompletedHomework, original
+	req.Subject, req.TaskIntent, req.Image = subject, PhotoTaskCompletedHomework, original
 	o := trackGradingOrchestrator(t, NewGradingOrchestrator(d, orchestratorSnapshotResolver, WithGradingRunDir(t.TempDir())))
 	repository := &PageAssetRepository{Records: d.Records}
 	ready, err := repository.Persist(t.Context(), DefaultLocalOwnerScope, "mingming", original)
@@ -125,6 +130,54 @@ func originalTeachingReportFixtureWithRegion(t *testing.T, region *k12.SourcePix
 		t.Fatalf("missing complete report or fabricated annotation: artifact=%+v", artifact)
 	}
 	return d, coordinator, o, artifact, original
+}
+
+type correctionTeachingObserver struct {
+	ParentTeachingGuideGenerator
+	requests []ParentTeachingGuideRequest
+}
+
+func (s *correctionTeachingObserver) GenerateParentTeachingGuide(ctx context.Context, req ParentTeachingGuideRequest) (ParentTeachingGuide, error) {
+	s.requests = append(s.requests, req)
+	return s.ParentTeachingGuideGenerator.GenerateParentTeachingGuide(ctx, req)
+}
+
+func TestCompletedSourceCorrectionPreservesFrozenTeachingAfterRestart(t *testing.T) {
+	for _, subject := range []string{"", "数学"} {
+		t.Run(map[string]string{"": "recognized", "数学": "single contract"}[subject], func(t *testing.T) {
+			ctx := t.Context()
+			d, _, o, original, _ := originalTeachingReportForSubject(t, subject, &k12.SourcePixelRegion{Width: 8, Height: 4})
+			job, err := d.GetGradingJob(ctx, original.AgentName, original.JobID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dispatch, err := gradingFinalImageTaskDispatchID(job)
+			if err != nil {
+				t.Fatal(err)
+			}
+			run, err := o.ensureRun(ctx, original.JobID)
+			if err != nil || len(run.questions) != 1 {
+				t.Fatalf("missing original question: %v", err)
+			}
+			q := run.questions[0]
+			contract := run.req.ParentTeachingContract
+			if subject == "" {
+				contract = run.req.TeachingReport.Subjects[q.Subject].Contract
+			}
+			if contract == "" || (run.req.TeachingReport.Subjects == nil) != (subject != "") {
+				t.Fatal("unexpected initial teaching snapshot")
+			}
+			observer := &correctionTeachingObserver{ParentTeachingGuideGenerator: d.ParentTeachingGuide}
+			d.Recognizer, d.ParentTeachingGuide = &completedSourceReviewerFixture{verified: true}, observer
+			restarted := trackGradingOrchestrator(t, NewGradingOrchestrator(d, orchestratorSnapshotResolver, WithGradingRunDir(o.runDir)))
+			request := FinalSourceCorrectionInput{Agent: original.AgentName, IdempotencyKey: "same-subject", ArtifactID: original.ArtifactID,
+				ArtifactDigest: original.ArtifactDigest, InputRevision: q.ConfirmedVersion, InputDigest: q.InputDigest}
+			result, err := restarted.CorrectCompletedSource(ctx, DefaultLocalOwnerScope, dispatch, q.ProblemID, request)
+			if err != nil || result.Status != "completed" || len(observer.requests) != 1 || observer.requests[0].FrozenTeachingContract != contract {
+				t.Fatalf("source correction lost the frozen teaching contract: status=%s calls=%d err=%v", result.Status, len(observer.requests), err)
+			}
+		})
+	}
 }
 
 func TestParentTeachingOriginalImageCompletesReportAndSharedDelivery(t *testing.T) {
