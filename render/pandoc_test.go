@@ -1,7 +1,9 @@
 package render
 
 import (
+	"archive/zip"
 	"context"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -154,12 +156,28 @@ func TestPandocRenderer_Determinism(t *testing.T) {
 // readCoreXML 从 docx zip 中读 docProps/core.xml
 func readCoreXML(t *testing.T, path string) []byte {
 	t.Helper()
-	out, err := exec.Command("unzip", "-p", path, "docProps/core.xml").Output()
+	reader, err := zip.OpenReader(path)
 	if err != nil {
-		// unzip 可能不可用；用纯 Go 的 zip 包
-		return nil
+		t.Fatalf("open DOCX archive: %v", err)
 	}
-	return out
+	defer reader.Close()
+	for _, file := range reader.File {
+		if file.Name != "docProps/core.xml" {
+			continue
+		}
+		member, err := file.Open()
+		if err != nil {
+			t.Fatalf("open core.xml: %v", err)
+		}
+		defer member.Close()
+		content, err := io.ReadAll(member)
+		if err != nil {
+			t.Fatalf("read core.xml: %v", err)
+		}
+		return content
+	}
+	t.Fatal("DOCX archive is missing docProps/core.xml")
+	return nil
 }
 
 func TestPandocRenderer_EmptySandboxDirRejected(t *testing.T) {
