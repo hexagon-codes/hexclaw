@@ -125,8 +125,7 @@ func commitMediaReply(ctx context.Context, tx *sql.Tx, msg *storage.MessageRecor
 	if err != nil {
 		return false, err
 	}
-	msg.Metadata = string(encoded)
-	return false, nil
+	return false, msg.SetAssistantCompletionMetadata(string(encoded))
 }
 
 func (s *Store) MediaRepository() *MediaRepository { return &MediaRepository{db: s.db} }

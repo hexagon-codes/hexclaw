@@ -243,6 +243,8 @@ func (r *DocumentRepository) CommitReply(ctx context.Context, tx *sql.Tx, messag
 	if err != nil {
 		return false, err
 	}
-	message.Metadata = string(raw)
+	if err := message.SetAssistantCompletionMetadata(string(raw)); err != nil {
+		return false, err
+	}
 	return replayed, nil
 }

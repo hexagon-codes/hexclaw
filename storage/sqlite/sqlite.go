@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -327,11 +328,63 @@ func truncateLarge(s string, limit int) string {
 	return s[:cut] + truncationSuffix
 }
 
-func messageInsertArgs(m *storage.MessageRecord) []any {
-	metadata := truncateLarge(m.Metadata, maxMessageMetadataBytes)
-	if m.HasInternalProviderOutputHistory() {
+// 不能在 JSON 字段内部截断。仅在正文独立存在时舍弃可选的展示副本，
+// 不截断终态、模型来源、工具回执或交付摘要。不可安全缩减时回滚原事务。
+func boundedMessageMetadata(raw string, hasBody, copiesAttachments bool) (string, error) {
+	if len(raw) <= maxMessageMetadataBytes {
+		return raw, nil
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(raw), &fields); err != nil || fields == nil {
+		// 旧记录还可能是非结构化文本，沿用原字节边界。
+		if !json.Valid([]byte(raw)) {
+			return truncateLarge(raw, maxMessageMetadataBytes), nil
+		}
+		return "", fmt.Errorf("message metadata exceeds %d bytes", maxMessageMetadataBytes)
+	}
+	// 公开追加消息时，整个附件信封也可能存在独立列。读回会合并该列。
+	if copiesAttachments {
+		delete(fields, "attachments")
+	}
+	encoded, err := json.Marshal(fields)
+	if err != nil {
+		return "", err
+	}
+	if len(encoded) <= maxMessageMetadataBytes {
+		return string(encoded), nil
+	}
+	if hasBody {
+		for _, key := range []string{"reasoning", "blocks"} {
+			if _, ok := fields[key]; !ok {
+				continue
+			}
+			delete(fields, key)
+			encoded, err = json.Marshal(fields)
+			if err != nil {
+				return "", err
+			}
+			if len(encoded) <= maxMessageMetadataBytes {
+				slog.Warn("消息展示副本超过存储限制，仅保留正文和可恢复记录", "bytes", len(raw), "stored", len(encoded))
+				return string(encoded), nil
+			}
+		}
+	}
+	return "", fmt.Errorf("message receipt exceeds %d bytes", maxMessageMetadataBytes)
+}
+
+func messageInsertArgs(m *storage.MessageRecord) ([]any, error) {
+	metadata := m.Metadata
+	if !m.HasInternalProviderOutputHistory() {
 		// 完整运行输出包含关联工具和原图，不能从中截断协议条目。
-		metadata = m.Metadata
+		var err error
+		metadata, err = boundedMessageMetadata(m.Metadata, m.Role == "assistant" && strings.TrimSpace(m.Content) != "", m.Metadata == m.Attachments)
+		if err != nil {
+			return nil, err
+		}
+	}
+	meta, err := boundedMessageMetadata(m.Meta, false, false)
+	if err != nil {
+		return nil, err
 	}
 	return []any{
 		m.ID, m.SessionID, m.ParentID, m.Role,
@@ -341,11 +394,11 @@ func messageInsertArgs(m *storage.MessageRecord) []any {
 		m.Feedback,
 		m.ModelName, m.PromptTokens, m.CompletionTokens,
 		m.FinishReason, m.LatencyMs, m.RequestID,
-		truncateLarge(m.Meta, maxMessageMetadataBytes),
+		meta,
 		// 附件大小由输入接纳边界限制；持久化保留完整原图，不另行静默置空。
 		m.Attachments,
 		m.CreatedAt,
-	}
+	}, nil
 }
 
 func (s *Store) invalidateSearchCache() {
@@ -653,9 +706,13 @@ func (s *Store) saveMessageTx(ctx context.Context, msg *storage.MessageRecord, r
 			return err
 		}
 	}
+	args, err := messageInsertArgs(msg)
+	if err != nil {
+		return err
+	}
 	_, err = tx.ExecContext(ctx,
 		`INSERT INTO messages (`+messageCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		messageInsertArgs(msg)...,
+		args...,
 	)
 	if err != nil {
 		return err

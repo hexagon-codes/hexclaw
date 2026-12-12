@@ -70,7 +70,9 @@ func (s *Store) CommitConversationPrintReply(ctx context.Context, tx *sql.Tx, ms
 	if err != nil {
 		return false, err
 	}
-	msg.Metadata = string(encoded)
+	if err := msg.SetAssistantCompletionMetadata(string(encoded)); err != nil {
+		return false, err
+	}
 	if source.Platform != "dingtalk" {
 		return false, nil
 	}

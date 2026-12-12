@@ -93,3 +93,25 @@ func (m *MessageRecord) SetProviderOutputHistory(raw json.RawMessage) error {
 func (m *MessageRecord) HasInternalProviderOutputHistory() bool {
 	return m != nil && m.providerOutputMetadata != "" && m.Metadata == m.providerOutputMetadata
 }
+
+// SetAssistantCompletionMetadata 追加完成信息时保留已校验的原始协议输出。
+// 完成器重编码后的同名字段不能提供内部资格，也不能替换原始输出。
+func (m *MessageRecord) SetAssistantCompletionMetadata(metadata string) error {
+	if !m.HasInternalProviderOutputHistory() {
+		m.Metadata = metadata
+		m.providerOutputMetadata = ""
+		return nil
+	}
+	var original map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(m.Metadata), &original); err != nil {
+		return fmt.Errorf("decode original assistant metadata: %w", err)
+	}
+	// 先在副本上重新绑定，失败时原消息仍可用于同事务重试。
+	next := *m
+	next.Metadata = metadata
+	if err := next.SetProviderOutputHistory(original[ProviderOutputHistoryMetadataKey]); err != nil {
+		return err
+	}
+	*m = next
+	return nil
+}

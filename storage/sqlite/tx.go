@@ -123,9 +123,13 @@ func (s *txStore) SaveMessage(ctx context.Context, msg *storage.MessageRecord) e
 	if msg.Meta == "" {
 		msg.Meta = "{}"
 	}
-	_, err := s.tx.ExecContext(ctx,
+	args, err := messageInsertArgs(msg)
+	if err != nil {
+		return err
+	}
+	_, err = s.tx.ExecContext(ctx,
 		`INSERT INTO messages (`+messageCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		messageInsertArgs(msg)...,
+		args...,
 	)
 	if err != nil {
 		return err

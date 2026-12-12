@@ -4,13 +4,58 @@ import (
 	"context"
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/hexagon-codes/ai-core/llm"
 	"github.com/hexagon-codes/hexagon/runtime"
 
 	"github.com/hexagon-codes/hexclaw/adapter"
+	"github.com/hexagon-codes/hexclaw/storage"
 )
+
+func TestRegenerationSnapshotKeepsProviderOutput(t *testing.T) {
+	ctx := t.Context()
+	manager, store := newTestManager(t)
+	if err := store.CreateSession(ctx, &storage.Session{ID: "chat", Platform: "web", UserID: "owner"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveMessage(ctx, &storage.MessageRecord{ID: "source", SessionID: "chat", Role: "user", Content: "question"}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, stage, err := manager.BeginChatRegeneration(ctx, &adapter.Message{SessionID: "chat", UserID: "owner", RegenerateFromMessageID: "source", Metadata: map[string]string{"request_id": "next"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tool := strings.Repeat("x", 70<<10)
+	ctx = WithProviderOutputMessages(ctx, []llm.Message{
+		{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCallRef{{ID: "call", Name: "lookup", Arguments: "{}"}}},
+		{Role: llm.RoleTool, ToolCallID: "call", Content: tool},
+		{Role: llm.RoleAssistant, Content: "answer"},
+	})
+	if _, err := manager.SaveAssistantReply(ctx, "chat", "answer", AssistantMeta{RequestID: "next", MessageID: "next:assistant"}); err != nil {
+		t.Fatal(err)
+	}
+	id, err := manager.CommitChatRegeneration(ctx, stage, &adapter.RuntimeSnapshot{LastSequence: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, err := store.GetMessage(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var meta struct {
+		LastSequence uint64 `json:"last_sequence"`
+	}
+	if json.Unmarshal([]byte(record.Metadata), &meta) != nil || meta.LastSequence != 3 {
+		t.Fatal("regenerated reply lost its runtime snapshot")
+	}
+	// 下一轮不携带本次重生成的前缀快照。
+	history, err := manager.BuildContext(t.Context(), "chat")
+	if err != nil || len(history) != 4 || history[2].Content != tool || history[3].Content != "answer" {
+		t.Fatalf("regenerated tool history changed: messages=%d, err=%v", len(history), err)
+	}
+}
 
 func TestBuildContextProjectsCompletedChatToolPairsWithoutChangingObservations(t *testing.T) {
 	first := llm.ToolCallRef{ID: "first", Name: "browser", Arguments: `{}`}

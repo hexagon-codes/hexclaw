@@ -2,10 +2,13 @@ package sqlite
 
 import (
 	"database/sql"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/hexagon-codes/hexclaw/storage"
 
 	_ "modernc.org/sqlite"
 )
@@ -112,6 +115,54 @@ func TestMessageTruncation_Fix3(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestOversizedAssistantMetadataKeepsWholeReceipts(t *testing.T) {
+	ctx := t.Context()
+	s := newTestStore(t)
+	if err := s.CreateSession(ctx, &storage.Session{ID: "long-chat", UserID: "owner", Platform: "dingtalk"}); err != nil {
+		t.Fatal(err)
+	}
+	fields := map[string]any{
+		"model": "model", "last_sequence": 13, "print_reply_digest": "original",
+		"blocks":         []any{map[string]any{"type": "retrieval", "text": strings.Repeat("资料", 12000)}},
+		"runtime_events": []any{map[string]any{"sequence": 13, "event": map[string]any{"kind": "terminal", "terminal_status": "failed"}}},
+	}
+	raw, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := &storage.MessageRecord{ID: "long:assistant", SessionID: "long-chat", RequestID: "long", Role: "assistant", Content: "本题的答案", Metadata: string(raw)}
+	if err := s.SaveMessage(ctx, m); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.GetMessage(ctx, m.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delete(fields, "blocks")
+	want, _ := json.Marshal(fields)
+	if len(got.Metadata) > maxMessageMetadataBytes || !json.Valid([]byte(got.Metadata)) || got.Metadata != string(want) || got.Content != m.Content {
+		t.Fatalf("corrupted reply or lost terminal receipt: size=%d", len(got.Metadata))
+	}
+	attachments, _ := json.Marshal(map[string]any{"attachments": []any{map[string]string{"data": strings.Repeat("a", 70000)}}, "subject": "数学"})
+	m.ID, m.RequestID, m.Metadata, m.Attachments = "media:assistant", "media", string(attachments), string(attachments)
+	if err := s.SaveMessage(ctx, m); err != nil {
+		t.Fatal(err)
+	}
+	if got, err = s.GetMessage(ctx, m.ID); err != nil || got.Metadata != m.Metadata || got.Attachments != m.Attachments {
+		t.Fatalf("attachment envelope lost: %v", err)
+	}
+
+	// 未经内部签入的同名字段不能扩大上限，也不能将失败终态写成截断的成功。
+	raw, _ = json.Marshal(map[string]string{storage.ProviderOutputHistoryMetadataKey: strings.Repeat("x", 70000)})
+	m.ID, m.RequestID, m.Metadata, m.Attachments = "overflow:assistant", "overflow", string(raw), ""
+	if err := s.SaveMessage(ctx, m); err == nil {
+		t.Fatal("oversize untrusted record was committed")
+	}
+	if n, err := s.CountMessages(ctx, m.SessionID); err != nil || n != 2 {
+		t.Fatalf("failed insert changed session: %d %v", n, err)
+	}
 }
 
 // TestVacuumThreshold_Fix7 回归测试：

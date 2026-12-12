@@ -112,7 +112,9 @@ func (m *Manager) CommitChatRegeneration(ctx context.Context, stage *ChatRegener
 		if err != nil {
 			return "", err
 		}
-		record.Metadata = metadata
+		if err := record.SetAssistantCompletionMetadata(metadata); err != nil {
+			return "", err
+		}
 	}
 	// 从暂存时保留完成器和领域产物，提交期限绑定仍可取消的原运行。
 	saveCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
