@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -271,6 +272,21 @@ func TestK12TutorQuoteEntryStopsUnmatchedAndIdentityBeforeProvider(t *testing.T)
 	for _, m := range provider.request.Messages {
 		if strings.Contains(m.Content, "Homework follow-up context") {
 			t.Fatal("new question received an unrelated stored assessment")
+		}
+	}
+	for i, query := range []string{
+		"这题可以用课本中的方法讲解吗？",
+		"两台机器加工同一批零件，单独加工分别需要10小时和15小时。第一台先加工2小时，之后一起加工，还需多久？这题可以用课本中的方法讲解吗？",
+	} {
+		msg = message(fmt.Sprintf("text-focus-%d", i), query)
+		msg.ReplyTo = ""
+		before := provider.calls
+		if reply, err := policy.ProcessDingtalkFollowup(ctx, msg, eng.Process); err != nil || reply == nil || provider.calls != before+1 {
+			t.Fatalf("current text did not reach the shared conversation engine: calls=%d before=%d err=%v", provider.calls, before, err)
+		}
+		var persisted int
+		if err := store.DB().QueryRow(`SELECT count(*) FROM messages WHERE session_id='quote-history' AND role='user' AND content=?`, query).Scan(&persisted); err != nil || persisted != 1 {
+			t.Fatalf("current text was not persisted by the real entry: count=%d err=%v", persisted, err)
 		}
 	}
 	var assessments, invocations, followups int

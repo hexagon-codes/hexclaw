@@ -7,6 +7,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hexagon-codes/hexclaw/records"
 	"github.com/hexagon-codes/hexclaw/scenarios/k12"
@@ -51,6 +52,133 @@ func tutorHomeworkFixture(t *testing.T, s *k12storage.Store, ref k12storage.Tuto
 		"submission-"+dispatchID, dispatchID, ref.MessageID, ref.JobID, dispatchID)
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func tutorConversationHistory(t *testing.T, s *k12storage.Store, session, platform, instance, chat string, at time.Time) {
+	t.Helper()
+	_, err := s.DB().Exec(`INSERT INTO sessions(id,user_id,platform,instance_id,chat_id,created_at,updated_at) VALUES(?,'guardian',?,?,?,?,?)`, session, platform, instance, chat, at, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.DB().Exec(`INSERT INTO messages(id,session_id,role,content,created_at) VALUES(?,?,'user',?,?)`, session+"-question", session, "两台机器加工同一批零件，单独加工分别需要10小时和15小时。第一台先加工2小时，之后一起加工，还需多久？", at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.DB().Exec(`INSERT INTO messages(id,session_id,role,content,created_at) VALUES(?,?,'assistant',?,?)`, session+"-answer", session, "把这批零件的总量看作单位1，剩余4/5，两台每小时合做1/6，还需要4.8小时。", at)
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTutorFollowupUsesCurrentTextConversationInsteadOfOlderPhotos(t *testing.T) {
+	for _, platform := range []string{"desktop", "dingtalk"} {
+		for _, count := range []int{1, 2} {
+			for _, query := range []string{
+				"这题可以用课本中的方法讲解吗？",
+				"两台机器加工同一批零件，单独加工分别需要10小时和15小时。第一台先加工2小时，之后一起加工，还需多久？这题可以用课本中的方法讲解吗？",
+			} {
+				t.Run(platform+"/"+strings.Repeat("photo", count)+"/"+query[:3], func(t *testing.T) {
+					s, _ := problemAssetStore(t)
+					ctx := context.Background()
+					ref, _, _ := tutorRefFixture(t, s, "focus-first", "first-photo")
+					instance, chat := "family-bot", "parent"
+					if platform == "desktop" {
+						instance, chat = "", "current-text"
+					}
+					ref.ConversationKey = k12storage.TutorConversationKey(platform, instance, chat)
+					refs := []k12storage.TutorContextRef{ref}
+					if count == 2 {
+						second, _, _ := tutorRefFixture(t, s, "focus-second", "second-photo")
+						second.ConversationKey = ref.ConversationKey
+						refs = append(refs, second)
+					}
+					if err := s.SaveTutorSourceRefs(ctx, refs); err != nil {
+						t.Fatal(err)
+					}
+					tutorConversationHistory(t, s, "current-text", platform, instance, chat, time.Now().Add(time.Minute))
+					deps := &usecase.Deps{Records: s}
+					input := usecase.TutorFollowupInput{OwnerScope: ref.OwnerScope, AgentName: ref.AgentName, ConversationKey: ref.ConversationKey, MessageID: "current-query", Query: query}
+					got, err := deps.ResolveTutorFollowup(ctx, input)
+					if err != nil || got.Kind != usecase.TutorFollowupUnhandled || got.Directive != "" || got.Reply != "" {
+						t.Fatalf("older photo intercepted current text: %+v, %v", got, err)
+					}
+					var bindings int
+					if err := s.DB().QueryRow(`SELECT count(*) FROM k12_tutor_context_refs WHERE kind='followup'`).Scan(&bindings); err != nil || bindings != 0 {
+						t.Fatalf("current text bound to an old assessment: %d, %v", bindings, err)
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestTutorFollowupFocusPreservesExplicitAndScopedReferences(t *testing.T) {
+	for _, scenario := range []string{"explicit_quote", "printed_number", "different_bot", "different_chat", "older_text", "same_second", "bound_replay", "late_result", "late_assistant", "source_message"} {
+		t.Run(scenario, func(t *testing.T) {
+			s, _ := problemAssetStore(t)
+			ctx := context.Background()
+			ref, _, _ := tutorRefFixture(t, s, "focus-guard", "photo")
+			ref.ConversationKey = k12storage.TutorConversationKey("dingtalk", "family-bot", "parent")
+			if err := s.SaveTutorSourceRefs(ctx, []k12storage.TutorContextRef{ref}); err != nil {
+				t.Fatal(err)
+			}
+			input := usecase.TutorFollowupInput{OwnerScope: ref.OwnerScope, AgentName: ref.AgentName, ConversationKey: ref.ConversationKey, MessageID: "next", Query: "这道题换个讲法"}
+			instance, chat, at := "family-bot", "parent", time.Now().Add(time.Minute)
+			switch scenario {
+			case "explicit_quote":
+				input.ReplyTo = "photo"
+			case "printed_number":
+				input.Query = "第三题换个讲法"
+			case "different_bot":
+				instance = "another-bot"
+			case "different_chat":
+				chat = "another-parent"
+			case "older_text":
+				at = time.Now().Add(-time.Hour)
+			case "same_second":
+				var seconds int64
+				if err := s.DB().QueryRow(`SELECT max(created_at) FROM k12_tutor_context_refs`).Scan(&seconds); err != nil {
+					t.Fatal(err)
+				}
+				at = time.Unix(seconds, 0)
+			case "bound_replay":
+				got, err := (&usecase.Deps{Records: s}).ResolveTutorFollowup(ctx, input)
+				if err != nil || got.Kind != usecase.TutorFollowupQuestion {
+					t.Fatalf("initial binding: %+v, %v", got, err)
+				}
+			case "late_result":
+				tutorHomeworkFixture(t, s, ref, "late-result-input")
+				at = time.Now().Add(-time.Minute)
+			case "late_assistant", "source_message":
+				at = time.Now().Add(-time.Hour)
+			}
+			tutorConversationHistory(t, s, "focus-history", "dingtalk", instance, chat, at)
+			if scenario == "late_assistant" || scenario == "source_message" {
+				id, role := "late-answer", "assistant"
+				if scenario == "source_message" {
+					id, role = ref.MessageID, "user"
+				}
+				if _, err := s.DB().Exec(`INSERT INTO messages(id,session_id,role,content,created_at) VALUES(?,'focus-history',?,'source or delayed reply',?)`, id, role, time.Now().Add(time.Minute)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, err := (&usecase.Deps{Records: s}).ResolveTutorFollowup(ctx, input)
+			want := usecase.TutorFollowupQuestion
+			if scenario == "same_second" || scenario == "late_result" {
+				want = usecase.TutorFollowupUnhandled
+			}
+			if err != nil || got.Kind != want {
+				t.Fatalf("focus handling changed explicit/scoped source: %+v, %v; want %s", got, err, want)
+			}
+			if scenario == "bound_replay" {
+				input.MessageID = "new-query"
+				got, err = (&usecase.Deps{Records: s}).ResolveTutorFollowup(ctx, input)
+				if err != nil || got.Kind != usecase.TutorFollowupUnhandled {
+					t.Fatalf("new message inherited an outdated implicit source: %+v, %v", got, err)
+				}
+			}
+		})
 	}
 }
 

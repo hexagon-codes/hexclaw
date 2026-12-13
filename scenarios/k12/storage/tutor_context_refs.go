@@ -390,6 +390,15 @@ func (s *Store) ResolveTutorContext(ctx context.Context, scope TutorContextRef, 
 		if lastErr != nil && !errors.Is(lastErr, sql.ErrNoRows) {
 			return ref, false, lastErr
 		}
+		if lastErr == nil && number == "" {
+			continued, err := tutorConversationContinuedAfter(ctx, tx, scope, last)
+			if err != nil {
+				return ref, false, err
+			}
+			if continued {
+				return ref, false, records.ErrNotFound
+			}
+		}
 		if lastErr == nil && last.Kind == "followup" {
 			filter += " AND job_id=?"
 			args = append(args, last.JobID)
@@ -436,6 +445,65 @@ func (s *Store) ResolveTutorContext(ctx context.Context, scope TutorContextRef, 
 		return ref, false, err
 	}
 	return ref, false, tx.Commit()
+}
+
+// 普通文字话题继续后，裸指代由现有会话上下文处理，不能被旧图片索引接管。
+// 这里只否决隐式关联，不选择另一份作业或读取历史图片。
+func tutorConversationContinuedAfter(ctx context.Context, tx *sql.Tx, scope, source TutorContextRef) (bool, error) {
+	var key []string
+	if json.Unmarshal([]byte(scope.ConversationKey), &key) != nil || len(key) != 3 {
+		return false, nil
+	}
+	filter := ""
+	var args []any
+	switch key[0] {
+	case "desktop":
+		filter, args = "s.id=?", []any{key[2]}
+	case "dingtalk":
+		filter, args = "s.platform=? AND s.instance_id=? AND s.chat_id=?", []any{key[0], key[1], key[2]}
+	default:
+		return false, nil
+	}
+	started := time.Unix(source.CreatedAt, 0)
+	if source.Kind == "source" {
+		var inputAt sql.NullInt64
+		err := tx.QueryRowContext(ctx, `SELECT min(COALESCE(NULLIF(i.received_at_ms,0),d.created_at*1000))
+			FROM k12_homework_submissions h JOIN k12_image_task_dispatches d
+				ON d.agent_name=h.agent_name AND d.dispatch_id=h.dispatch_id
+			LEFT JOIN k12_im_inbound_dispatches inbound ON inbound.image_task_id=d.dispatch_id
+			LEFT JOIN k12_im_inbound_pages page ON page.receipt_id=inbound.receipt_id
+			LEFT JOIN k12_im_inbound_receipts receipt ON receipt.receipt_id=page.source_receipt_id
+				AND receipt.owner_scope=? AND receipt.agent_name=?
+			LEFT JOIN im_photo_intakes i ON i.platform=receipt.platform AND i.instance_id=receipt.instance_id
+				AND i.chat_id=receipt.chat_id AND i.provider_message_id=receipt.provider_message_id
+			WHERE h.agent_name=? AND h.grading_job_id=? AND (d.source_ref=? OR receipt.provider_message_id=?)`,
+			scope.OwnerScope, scope.AgentName, scope.AgentName, source.JobID, source.MessageID, source.MessageID).Scan(&inputAt)
+		if err != nil {
+			return false, err
+		}
+		if inputAt.Valid && inputAt.Int64 > 0 {
+			started = time.UnixMilli(inputAt.Int64)
+		}
+	}
+	args = append(args, scope.MessageID, source.MessageID)
+	rows, err := tx.QueryContext(ctx, `SELECT m.created_at FROM messages m JOIN sessions s ON s.id=m.session_id
+		WHERE `+filter+` AND s.status=1 AND m.role='user' AND m.id NOT IN (?,?)
+		ORDER BY m.rowid DESC`, args...)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var last time.Time
+		if err := rows.Scan(&last); err != nil {
+			return false, err
+		}
+		// 原始收件优先于结果完成时间；旧记录只有秒级时间时，同秒不猜来源。
+		if !last.Before(started) {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }
 
 // NormalizeTutorPrintedNumber 只规范化原文中明确存在的题号。
