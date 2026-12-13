@@ -10,7 +10,7 @@ func TestPrintedQuestionEvidenceForAutomaticGradingReference(t *testing.T) {
 	repair := "内金水河像一条玉带。仿写一句话：____"
 	raw := `{"verification":{"question_complete_and_legible":true,"target_ownership_confirmed":true,"active_answer_complete":false},"final_answer":null,"items":[{"target_id":"t1","kind":"question","recognition":{"question":"内金水河像一条玉带。仿写一句话：________","subject":"语文","answer_state":"unclear","student_answer":"","recognition_confidence":0.99,"ocr_signals":["第二处手写字形不清，无法可靠转写。"],"answer_bbox":null}}]}`
 	region := SourcePixelRegion{Width: 788, Height: 198}
-	for _, action := range []string{"", "solve"} {
+	for _, action := range []string{"", "solve", "grade"} {
 		t.Run("action="+action, func(t *testing.T) {
 			plan := RecognitionLayoutPlanV2{InitialReadMode: RecognitionLayoutManifestWithContentV1, SourceAdjudication: true, ScopeInput: &RecognitionImageScopeInputV1{Version: RecognitionImageScopeVersionV1, Action: action, SourceReviewPolicy: RecognitionImageSourceUprightReviewPolicyV3, SourceComparisonPolicy: RecognitionImageSourceComparisonPolicyV1}}
 			target := RecognitionLayoutTargetV2{AdjudicationRegion: &region}

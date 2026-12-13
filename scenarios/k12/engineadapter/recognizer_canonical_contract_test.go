@@ -98,6 +98,47 @@ func TestBUG20260726_D_RecognizerPreservesSourceNumberPathAndDisplayLabel(t *tes
 // REG-SOURCE-NUMBER-UNIQUE-20260801-001: source numbers remain strict source
 // facts. DD-041 adds a separately marked server ordinal for truly unnumbered
 // items; it does not make duplicated printed source evidence acceptable.
+func TestRecognitionProtocolAllowsRepeatedLeafLabelsUnderDistinctParents(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		paths [][]string
+	}{
+		{"two_question_groups", [][]string{{"1", "(1)"}, {"1", "(2)"}, {"2", "(1)"}, {"2", "(2)"}}},
+		{"nested_question_groups", [][]string{{"一", "1", "(1)"}, {"一", "2", "(1)"}, {"二", "1", "(1)"}}},
+		{"parent_and_child", [][]string{{"1"}, {"1", "1"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			questions := make([]usecase.RecognizedQuestion, len(tc.paths))
+			for i, path := range tc.paths {
+				questions[i] = usecase.RecognizedQuestion{
+					ProblemKind: usecase.ProblemKindStandalone, SourceNumberPath: path,
+					DisplayLabel: path[len(path)-1], RawTranscription: "选择正确的读音。",
+					Subject: "语文", AnswerState: usecase.AnswerStateBlank,
+				}
+			}
+			if err := validateRecognitionProtocolResult(questions); err != nil {
+				t.Fatalf("distinct printed identities were rejected: %v", err)
+			}
+			for i, q := range questions {
+				if !reflect.DeepEqual(q.SourceNumberPath, tc.paths[i]) || q.DisplayLabel != tc.paths[i][len(tc.paths[i])-1] {
+					t.Fatalf("printed identity changed at index %d: %#v", i, q)
+				}
+			}
+		})
+	}
+}
+
+func TestRecognitionProtocolRejectsDuplicateLabelInLaterParent(t *testing.T) {
+	questions := []usecase.RecognizedQuestion{
+		{SourceNumberPath: []string{"1", "(1)"}, DisplayLabel: "(1)", RawTranscription: "第一题。", Subject: "语文"},
+		{SourceNumberPath: []string{"2", "(1)"}, DisplayLabel: "(1)", RawTranscription: "第二题。", Subject: "语文"},
+		{SourceNumberPath: []string{"2", "(2)"}, DisplayLabel: "(1)", RawTranscription: "第三题。", Subject: "语文"},
+	}
+	if err := validateRecognitionProtocolResult(questions); !errors.Is(err, k12.ErrRecognitionProtocolInvalid) {
+		t.Fatalf("duplicate label under the second parent must remain invalid: %v", err)
+	}
+}
+
 func TestRecognitionProtocolRejectsDuplicateNonEmptySourceNumberEvidence(t *testing.T) {
 	for _, testCase := range []struct {
 		name string

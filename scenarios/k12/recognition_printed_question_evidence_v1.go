@@ -48,7 +48,7 @@ func RecognitionChineseSolvePrintedComparisonV1(value string) string {
 }
 
 func ValidateRecognitionPrintedQuestionEvidenceV1(e RecognitionPrintedQuestionEvidenceV1, plan RecognitionLayoutPlanV2, priors []string) error {
-	if plan.ScopeInput == nil || plan.ScopeInput.Version != RecognitionImageScopeVersionV1 || (plan.ScopeInput.Action != "" && plan.ScopeInput.Action != "solve") ||
+	if plan.ScopeInput == nil || plan.ScopeInput.Version != RecognitionImageScopeVersionV1 || (plan.ScopeInput.Action != "" && plan.ScopeInput.Action != "solve" && plan.ScopeInput.Action != "grade") ||
 		!RecognitionImageSourceUprightReviewEnabled(plan.ScopeInput.SourceReviewPolicy) || !RecognitionChineseBlankLayoutEnabled(plan.ScopeInput.SourceComparisonPolicy) ||
 		plan.InitialReadMode != RecognitionLayoutManifestWithContentV1 || !plan.SourceAdjudication || len(priors) != 2 ||
 		strings.TrimSpace(e.RawTranscription) == "" || math.IsNaN(e.Confidence) || math.IsInf(e.Confidence, 0) || e.Confidence < .90 || e.Confidence > 1 {

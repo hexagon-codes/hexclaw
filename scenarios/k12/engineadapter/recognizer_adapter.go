@@ -2942,8 +2942,10 @@ func validateRecognitionProtocolResult(
 		}
 		seenPaths[pathKey] = index
 
-		label := strings.TrimSpace(question.DisplayLabel)
-		if first, duplicate := seenLabels[label]; duplicate {
+		// 局部题号可以在不同父题下重复，完整来源层级仍须唯一。
+		parent, _ := json.Marshal(question.SourceNumberPath[:len(question.SourceNumberPath)-1])
+		labelKey := string(parent) + "\x00" + strings.TrimSpace(question.DisplayLabel)
+		if first, duplicate := seenLabels[labelKey]; duplicate {
 			return fmt.Errorf(
 				"%w: recognizer: 识题结果第 %d 项与第 %d 项重复原卷展示题号",
 				k12.ErrRecognitionProtocolInvalid,
@@ -2951,7 +2953,7 @@ func validateRecognitionProtocolResult(
 				first+1,
 			)
 		}
-		seenLabels[label] = index
+		seenLabels[labelKey] = index
 	}
 	return nil
 }
