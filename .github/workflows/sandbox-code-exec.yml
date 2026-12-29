@@ -6,7 +6,7 @@ on:
       toolkit_ref:
         description: "hexagon-codes/toolkit ref to test with"
         required: false
-        default: "v0.3.4"
+        default: "v0.3.10"
       run_live_network:
         description: "Run live network code_exec crawler checks on Linux/macOS"
         required: false
@@ -16,13 +16,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: sandbox-code-exec-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && inputs.toolkit_ref || 'v0.3.4' }}
+  group: sandbox-code-exec-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && inputs.toolkit_ref || 'v0.3.10' }}
   cancel-in-progress: true
 
 env:
   GOPRIVATE: github.com/hexagon-codes/*
   # 默认使用与 go.mod 一致的 toolkit tag；手动触发时仍可显式传入其他 ref。
-  TOOLKIT_REF: ${{ github.event_name == 'workflow_dispatch' && inputs.toolkit_ref || 'v0.3.4' }}
+  TOOLKIT_REF: ${{ github.event_name == 'workflow_dispatch' && inputs.toolkit_ref || 'v0.3.10' }}
   RUN_LIVE_NETWORK: ${{ github.event_name == 'workflow_dispatch' && inputs.run_live_network == 'true' }}
 
 jobs:

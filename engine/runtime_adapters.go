@@ -321,7 +321,7 @@ type runtimeToolExecutor struct {
 
 func (e *runtimeToolExecutor) Execute(ctx context.Context, call llm.ToolCall) (out hruntime.ToolResult, runErr error) {
 	replayed := false
-	defer func() { recordRuntimeToolReceipt(ctx, call, string(out.Status), out.Raw, replayed) }()
+	defer func() { recordRuntimeToolReceipt(ctx, call, runtimeToolReceiptStatus(out), out.Raw, replayed) }()
 	started := time.Now()
 	// 任意工具参数均可能携带认证或用户文件；普通日志只记录字段名。
 	argumentsForLog := "[argument values omitted]"
@@ -399,7 +399,7 @@ func (e *runtimeToolExecutor) Execute(ctx context.Context, call llm.ToolCall) (o
 				"stage", "tool_execute", "tool", call.Name, "tool_call_id", call.ID, "arguments", argumentsForLog,
 				"reason", "repeat_guard", "err", repeatToolCallBlockedError, "identical_calls", count, "elapsed_ms", time.Since(started).Milliseconds())
 			msg := fmt.Sprintf("You have already called %q with these exact arguments %d times and received the same result above. Do NOT call it again. Produce your final answer now using the information you already have; if it is insufficient, explain what is missing and stop.", guardName, count-1)
-			return hruntime.ToolResult{Content: msg, Raw: repeatToolCallBlockedError, Status: hruntime.ToolStatusError, Stop: true}, nil
+			return hruntime.ToolResult{Content: msg, Raw: repeatToolCallBlockedError, Stop: true}, nil
 		}
 	}
 
@@ -470,7 +470,8 @@ func (e *runtimeToolExecutor) Execute(ctx context.Context, call llm.ToolCall) (o
 		if guardName == "file_ops" && guardArgs["action"] == "attach" && errors.As(err, &fileErr) &&
 			fileErr.Detail.Reason == skill.AttachmentSourceMissing {
 			if recheckingAttachment {
-				outcome.Stop = true
+				// 已确认源文件不存在，结束本轮并保留真实错误详情。
+				return hruntime.ToolResult{Content: msg, Raw: raw, Stop: true, DurationMs: outcome.DurationMs}, nil
 			} else {
 				e.mu.Lock()
 				if e.missingAttachment == nil {
@@ -695,6 +696,14 @@ func runtimeCompaction(provider hexagon.Provider, sessionID string, currentProvi
 	}}
 }
 
+func runtimeToolReceiptStatus(result hruntime.ToolResult) string {
+	// 本地控制性终止使用空执行状态。公开回执仍将未执行或无法完成的工具显示为错误。
+	if result.Stop && result.Status == "" {
+		return string(hruntime.ToolStatusError)
+	}
+	return string(result.Status)
+}
+
 func runtimeToolCallsToAdapter(calls []hruntime.ToolCallRecord, origins ...map[string]*adapter.ToolOrigin) []adapter.ToolCall {
 	result := make([]adapter.ToolCall, 0, len(calls))
 	for _, c := range calls {
@@ -711,7 +720,7 @@ func runtimeToolCallsToAdapter(calls []hruntime.ToolCallRecord, origins ...map[s
 			displayContent = displayContent[:strings.LastIndex(displayContent, "\n[hexclaw_sandbox_result]\n")]
 		}
 		displayResult := truncateToolResultForDisplay(c.Name, toolExecutionDisplayContent(displayContent, c.Result.Raw))
-		status := string(c.Result.Status)
+		status := runtimeToolReceiptStatus(c.Result)
 		// 兼容执行前拦截回执：结束事件不等于工具成功，沿用既有错误信封契约。
 		if strings.HasPrefix(strings.TrimSpace(c.Result.Content), "Error executing tool \"") {
 			status = "error"

@@ -124,11 +124,15 @@ func TestToolRepeatGuard_RuntimeStopsAfterRepeatedMutatingTool(t *testing.T) {
 	if provider.calls > 2 {
 		t.Fatalf("repeat guard must stop the runtime after the blocked repeat, provider calls=%d", provider.calls)
 	}
-	if result.StopReason != hruntime.StopReasonEndTurn {
-		t.Fatalf("StopReason=%q, want end_turn", result.StopReason)
+	if result.StopReason != hruntime.StopReasonToolReturn {
+		t.Fatalf("StopReason=%q, want %q", result.StopReason, hruntime.StopReasonToolReturn)
 	}
 	if !strings.Contains(result.Content, "already called") {
 		t.Fatalf("final content should explain the repeat guard, got %q", result.Content)
+	}
+	calls := runtimeToolCallsToAdapter(result.ToolCalls)
+	if len(calls) != 2 || calls[1].Status != "error" {
+		t.Fatalf("blocked repeat must remain an error in the tool records: %+v", calls)
 	}
 }
 

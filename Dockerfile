@@ -1,5 +1,5 @@
 # 编译与运行时分层，镜像包含真实文档渲染及中文、数学字体。
-FROM golang:1.26.10-alpine AS builder
+FROM golang:1.27.5-alpine AS builder
 RUN apk add --no-cache git
 ARG VERSION=dev
 ARG COMMIT=none
