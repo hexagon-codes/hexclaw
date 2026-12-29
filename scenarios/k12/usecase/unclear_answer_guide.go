@@ -611,6 +611,11 @@ func (o *GradingOrchestrator) referenceFromReviewedWorksheet(ctx context.Context
 				}
 			}
 			thirdLegible = observation.QuestionCompleteAndLegible || len(signals) > 0 && worksheetReadingAllowsReference(reading, signals, false)
+			if !hasMaterial && (!textOK || !thirdLegible) {
+				if main, verified := verifiedWorksheetMain(q.RawTranscription, pair, result.Items[0]); verified {
+					return printedReference{question: main}, true, nil
+				}
+			}
 			if !thirdLegible {
 				if prefix, ok := worksheetBeforeObscuredLastBlank(reading, signals); ok {
 					reading = prefix
@@ -723,6 +728,44 @@ func worksheetTargetObservations(initial, reviewed string, target k12.Recognitio
 		}
 	}
 	return pair, true
+}
+
+// 仅在完整主问与后续演算能分界，三份独立观察都证实同一主问时，
+// 把局限在下方演算或填空的风险留给作答。附加问项不随主问进入参考解。
+var worksheetTailPosition = regexp.MustCompile(`(?i)下方|底缘|下边缘|bottom|below`)
+var worksheetTailContent = regexp.MustCompile(`(?i)讲解|解说|填空|作答|笔迹|手写|演算|fill-in|blank|handwrit|worked example`)
+var worksheetMainRisk = regexp.MustCompile(`(?i)首行|开头|题干|主问|条件|速度|距离|路程|用时|单位|分母|分子|冲突|不一致|first line|main question|condition|speed|distance|unit|conflict`)
+
+func verifiedWorksheetMain(source string, pair []worksheetReading, adjudication worksheetReading) (string, bool) {
+	main, travel, ok := elementarymath.TravelQuestionPrefix(source)
+	if !ok || len(pair) != 2 {
+		return "", false
+	}
+	separate := false
+	for _, read := range []worksheetReading{pair[0], pair[1], adjudication} {
+		r := read.Recognition
+		prefix, fact, valid := elementarymath.TravelQuestionPrefix(r.Question)
+		if !valid || fact != travel || !k12.RecognitionSourceQuestionsEqualV1(main, prefix) ||
+			r.Confidence < ocrConfidenceConfirmationThreshold || disputedWorksheetQuantity(r.Signals) {
+			return "", false
+		}
+		end := strings.IndexAny(r.Question, "？?")
+		_, size := utf8.DecodeRuneInString(r.Question[end:])
+		tail := strings.TrimSpace(r.Question[end+size:])
+		if tail != "" {
+			if !travelBlanksHeading.MatchString(tail) || !travelDerivationHeading.MatchString(tail) {
+				return "", false
+			}
+			separate = true
+		}
+		for _, signal := range r.Signals {
+			if worksheetMainRisk.MatchString(signal) || !worksheetTailContent.MatchString(signal) ||
+				(!worksheetEndPosition.MatchString(signal) && !worksheetTailPosition.MatchString(signal)) {
+				return "", false
+			}
+		}
+	}
+	return main, separate
 }
 
 func worksheetReferenceTexts(pair []worksheetReading, handwritingGap bool) ([]string, bool) {

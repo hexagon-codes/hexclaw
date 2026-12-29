@@ -411,6 +411,39 @@ func TestReferenceObservationMustTraceToSameSuccessfulSource(t *testing.T) {
 	}
 }
 
+func TestWorksheetFollowingWorkNeverProvesExtraConditions(t *testing.T) {
+	const main = "小星3/5小时走了3千米，照这样的速度，他每小时走多少千米？"
+	const tail = "从上图看出：已知（ ）份是3千米。由此推算出：3÷3×5。"
+	const note = "底部填空的笔迹不完整，后续作答被裁切。"
+	reading := func(q, signal string) worksheetReading {
+		var r worksheetReading
+		r.Recognition.Question, r.Recognition.Confidence = q, .97
+		if signal != "" {
+			r.Recognition.Signals = []string{signal}
+		}
+		return r
+	}
+	for _, tc := range []struct {
+		text, note string
+		want       bool
+	}{
+		{main, note, true},
+		{main, "The bottom fill-in is clipped.", true},
+		{main, "题目下方有带空格的印刷讲解，不能确定是否属于本题作答。", true},
+		{main + "另一问如何计算？", note, false},
+		{main, note + "距离的单位可能有误。", false},
+		{main, "下方填空处另有条件。", false},
+		{main, "手写模糊。", false},
+		{strings.Replace(main, "3千米", "8千米", 1), note, false},
+		{"已知如图，求线段长度？", note, false},
+	} {
+		got, ok := verifiedWorksheetMain(main, []worksheetReading{reading(main+tail, ""), reading(main, note)}, reading(tc.text, tc.note))
+		if ok != tc.want || ok && got != main {
+			t.Errorf("unexpected proof: %q %q, got %q %v", tc.text, tc.note, got, ok)
+		}
+	}
+}
+
 func TestPrintedSlotWritingRiskPreservesOnlyKnownSource(t *testing.T) {
 	for _, tc := range []struct {
 		note string
