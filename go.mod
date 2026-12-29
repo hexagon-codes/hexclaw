@@ -8,7 +8,7 @@ require (
 	github.com/alibabacloud-go/tea v1.2.2
 	github.com/alibabacloud-go/tea-utils/v2 v2.0.8
 	github.com/gorilla/websocket v1.5.3
-	github.com/hexagon-codes/ai-core v0.3.0
+	github.com/hexagon-codes/ai-core v0.3.1-0.20261220152630-f7ce4a18e34d
 	github.com/hexagon-codes/hexagon v0.6.0
 	github.com/hexagon-codes/toolkit v0.3.8
 	github.com/larksuite/oapi-sdk-go/v3 v3.5.3
@@ -73,4 +73,4 @@ require (
 	modernc.org/memory v1.11.0 // indirect
 )
 
-replace github.com/open-dingtalk/dingtalk-stream-sdk-go => github.com/hexagon-codes/dingtalk-stream-sdk-go v0.9.1-hexclaw.2
+replace github.com/open-dingtalk/dingtalk-stream-sdk-go => github.com/hexagon-codes/dingtalk-stream-sdk-go v0.9.1-hexclaw.3
