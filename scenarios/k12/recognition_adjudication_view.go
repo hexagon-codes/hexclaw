@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"image"
 	"image/png"
+	"strconv"
 	"strings"
 )
 
@@ -87,16 +88,49 @@ func RecognitionLayoutAdjudicationViewTargetV1(plan RecognitionLayoutPlanV2, tar
 	return target, nil
 }
 
+// 单题裁决有时会先回显局部目标框和整张裁片。仅剔除与冻结视图完全一致的两项，
+// 后面必须恰有一个独立 JSON 值，仍由原解析器完整校验。不能在多份观察中挑选。
+func withoutAdjudicationRegionEcho(raw string, view RecognitionLayoutTargetV2) string {
+	if view.OriginalRegion == nil || view.AdjudicationRegion == nil || !strings.Contains(raw, `"target_id"`) {
+		return raw
+	}
+	focus, frame := *view.OriginalRegion, *view.AdjudicationRegion
+	focus.X, focus.Y = focus.X-frame.X, focus.Y-frame.Y
+	frame.X, frame.Y = 0, 0
+	decoder := json.NewDecoder(strings.NewReader(raw))
+	for _, expected := range []SourcePixelRegion{focus, frame} {
+		var object json.RawMessage
+		if decoder.Decode(&object) != nil || !strings.HasPrefix(strings.TrimSpace(raw[decoder.InputOffset():]), "{") {
+			return raw
+		}
+		fields, err := recognitionFinalAnswerObjectV1(object, []string{"target_id", "x", "y", "width", "height"})
+		if err != nil || string(fields["target_id"]) != `"t1"` {
+			return raw
+		}
+		for key, value := range map[string]int{"x": expected.X, "y": expected.Y, "width": expected.Width, "height": expected.Height} {
+			if string(fields[key]) != strconv.Itoa(value) {
+				return raw
+			}
+		}
+	}
+	rest := strings.TrimSpace(raw[decoder.InputOffset():])
+	if !strings.HasPrefix(rest, "{") || !json.Valid([]byte(rest)) {
+		return raw
+	}
+	return rest
+}
+
 // RecognitionLayoutAdjudicationSourceResponseV1 将派生图的框逆映射到原裁片。
 // 仅变换几何；原 Provider 响应、文字和置信观察由调用账本完整保留。
 func RecognitionLayoutAdjudicationSourceResponseV1(raw string, plan RecognitionLayoutPlanV2, target RecognitionLayoutTargetV2) (string, error) {
-	rotation := plan.AdjudicationImageRotation()
-	if rotation == 0 {
-		return raw, nil
-	}
 	view, err := RecognitionLayoutAdjudicationViewTargetV1(plan, target)
 	if err != nil {
 		return "", err
+	}
+	raw = withoutAdjudicationRegionEcho(raw, view)
+	rotation := plan.AdjudicationImageRotation()
+	if rotation == 0 {
+		return raw, nil
 	}
 	start, end := strings.Index(raw, "{"), strings.LastIndex(raw, "}")
 	if start < 0 || end <= start {
