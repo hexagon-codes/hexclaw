@@ -13,6 +13,7 @@ import (
 	"github.com/hexagon-codes/hexclaw/internal/mathtext"
 
 	"github.com/hexagon-codes/hexclaw/scenarios/k12"
+	k12storage "github.com/hexagon-codes/hexclaw/scenarios/k12/storage"
 )
 
 func TestGeometrySolvedRequestDoesNotJudgeUnclearWriting(t *testing.T) {
@@ -913,6 +914,19 @@ func TestUnclearHandwritingStillProvidesIndependentAnswerWithoutJudgment(t *test
 			}
 			if err = r.ValidateTerminalParentGuideReference(); err != nil {
 				t.Fatal(err)
+			}
+			frozen, err := json.Marshal(item.Recognized)
+			if err != nil {
+				t.Fatal(err)
+			}
+			scope := k12storage.TutorConversationKey("desktop", "", "reference")
+			ref := k12storage.TutorContextRef{OwnerScope: DefaultLocalOwnerScope, AgentName: run.agentName, ConversationKey: scope, MessageID: "original", Kind: "source", JobID: jobID, ProblemID: r.ProblemID, InputRevision: r.InputRevision, ResultDigest: r.ResultDigest, QuestionJSON: string(frozen)}
+			if err := o.deps.Records.SaveTutorSourceRefs(ctx, []k12storage.TutorContextRef{ref}); err != nil {
+				t.Fatal(err)
+			}
+			follow, err := o.deps.ResolveTutorFollowup(ctx, TutorFollowupInput{OwnerScope: ref.OwnerScope, AgentName: ref.AgentName, ConversationKey: scope, MessageID: "question", ReplyTo: ref.MessageID, Query: "这题换个讲法"})
+			if err != nil || follow.Kind != TutorFollowupQuestion || !strings.Contains(follow.Directive, `"answer":"9"`) || strings.Contains(follow.Directive, "StudentAnswer") {
+				t.Fatalf("reference-only explanation: %s, %v", follow.Kind, err)
 			}
 			bad := r
 			bad.GradeInvocationID = "unexpected-grade"

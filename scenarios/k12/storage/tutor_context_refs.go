@@ -14,6 +14,7 @@ import (
 
 	"github.com/hexagon-codes/hexclaw/records"
 	"github.com/hexagon-codes/hexclaw/scenarios/k12"
+	"github.com/hexagon-codes/hexclaw/storage"
 )
 
 // TutorContextRef 指向一次真实作答；原题快照不包含可变评分。
@@ -423,7 +424,7 @@ func (s *Store) ResolveTutorContext(ctx context.Context, scope TutorContextRef, 
 		}
 		jobs[candidate.JobID] = true
 		key := fmt.Sprintf("%s\x00%s\x00%d", candidate.JobID, candidate.ProblemID, candidate.InputRevision)
-		if !seen[key] && (number == "" || candidate.PrintedNumber == number) {
+		if !seen[key] && matchesTutorNumber(candidate, number) {
 			seen[key] = true
 			candidates = append(candidates, candidate)
 		}
@@ -485,9 +486,15 @@ func tutorConversationContinuedAfter(ctx context.Context, tx *sql.Tx, scope, sou
 			started = time.UnixMilli(inputAt.Int64)
 		}
 	}
-	args = append(args, scope.MessageID, source.MessageID)
+	// 钉钉引用使用平台消息号，聊天消息使用按物理实例派生的请求号。
+	currentID, sourceID := scope.MessageID, source.MessageID
+	if key[0] == "dingtalk" {
+		currentID = storage.IMRequestIDForEvent(key[0], key[1], scope.MessageID)
+		sourceID = storage.IMRequestIDForEvent(key[0], key[1], source.MessageID)
+	}
+	args = append(args, scope.MessageID, source.MessageID, currentID, sourceID)
 	rows, err := tx.QueryContext(ctx, `SELECT m.created_at FROM messages m JOIN sessions s ON s.id=m.session_id
-		WHERE `+filter+` AND s.status=1 AND m.role='user' AND m.id NOT IN (?,?)
+		WHERE `+filter+` AND s.status=1 AND m.role='user' AND m.id NOT IN (?,?,?,?)
 		ORDER BY m.rowid DESC`, args...)
 	if err != nil {
 		return false, err
@@ -504,6 +511,31 @@ func tutorConversationContinuedAfter(ctx context.Context, tx *sql.Tx, scope, sou
 		}
 	}
 	return false, rows.Err()
+}
+
+func matchesTutorNumber(ref TutorContextRef, number string) bool {
+	if number == "" || ref.PrintedNumber == number {
+		return true
+	}
+	if !strings.Contains(number, ".") {
+		return false
+	}
+	var q struct {
+		SourceNumberPath []string `json:"source_number_path"`
+	}
+	if json.Unmarshal([]byte(ref.QuestionJSON), &q) != nil {
+		return false
+	}
+	parts := strings.Split(number, ".")
+	if len(q.SourceNumberPath) != len(parts) {
+		return false
+	}
+	for i, v := range q.SourceNumberPath {
+		if NormalizeTutorPrintedNumber(v) != parts[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // NormalizeTutorPrintedNumber 只规范化原文中明确存在的题号。

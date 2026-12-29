@@ -209,6 +209,11 @@ func (p *k12TutorIdentityPolicy) CompileTerminalDirective(
 	}
 	conversation := k12storage.TutorConversationKey("desktop", "", msg.SessionID)
 	sessionID := msg.SessionID
+	// 桌面以持久消息键识别自己的追问；钉钉仍以平台事件号解析引用。
+	messageID := msg.ID
+	if requestID := strings.TrimSpace(msg.Metadata["request_id"]); msg.Platform != adapter.PlatformDingtalk && requestID != "" {
+		messageID = requestID
+	}
 	if msg.Platform == adapter.PlatformDingtalk {
 		instanceID := msg.InstanceID
 		if origin, ok := adapter.PlatformInstanceIdentityFromContext(ctx); ok && origin.Platform == string(msg.Platform) {
@@ -219,7 +224,7 @@ func (p *k12TutorIdentityPolicy) CompileTerminalDirective(
 	}
 	contextText, err := p.followup.TutorFollowupDirective(ctx, usecase.TutorFollowupInput{
 		OwnerScope: usecase.DefaultLocalOwnerScope, AgentName: input.Agent.Name,
-		ConversationKey: conversation, SessionID: sessionID, MessageID: msg.ID, ReplyTo: msg.ReplyTo,
+		ConversationKey: conversation, SessionID: sessionID, MessageID: messageID, ReplyTo: msg.ReplyTo,
 		Query: input.UserQuery, HasAttachments: len(msg.Attachments) > 0, Locale: msg.Metadata["user_locale"],
 		QuotedHomeworkID: msg.Metadata["quoted_homework_id"], QuotedHomeworkAmbiguous: msg.Metadata["quoted_homework_ambiguous"] == "true",
 	})
