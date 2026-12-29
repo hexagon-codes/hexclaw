@@ -434,7 +434,7 @@ func (o *GradingOrchestrator) independentReferenceQuestion(ctx context.Context, 
 	if proof == nil && reviewWorksheet {
 		return o.referenceFromReviewedWorksheet(ctx, runtime, physicalCalls, q, targetIndex, "", "")
 	}
-	if !referenceAdjudicationMatchesTarget(proof, plan.AuthorizedPlanDigest, plan.Targets[targetIndex].TargetID) {
+	if !referenceAdjudicationMatchesTarget(proof, plan.AuthorizedPlanDigest, plan.Targets[targetIndex].TargetID) || !referenceObservationConfirmed(*proof, physicalCalls) {
 		return printedReference{}, false, nil
 	}
 	payload, err := o.deps.Records.LoadSucceededModelPhysicalInvocationResultContent(ctx, job.Record.AgentName, proof.PhysicalInvocationID, proof.ResultDigest)
@@ -466,10 +466,38 @@ func (o *GradingOrchestrator) independentReferenceQuestion(ctx context.Context, 
 	return printedReference{question: question}, eligible, nil
 }
 
+// 归属、裁图和计划等价性由持久层在复用时核验。追溯到同一作业的原始成功观察，
+// 不把复用次数当作独立观察次数，也不在缺少来源时采用副本。
+func referenceObservationConfirmed(call k12.ModelPhysicalInvocation, calls []k12.ModelPhysicalInvocation) bool {
+	if call.Stage != k12.GradingStageRecognizing || call.Status != k12.ModelInvocationSucceeded || !validModelInvocationDigest(call.RequestDigest) {
+		return false
+	}
+	for steps := 0; call.ReusedFromPhysicalInvocationID != ""; steps++ {
+		if steps >= len(calls) || !validModelInvocationDigest(call.ResultDigest) {
+			return false
+		}
+		idx := slices.IndexFunc(calls, func(prior k12.ModelPhysicalInvocation) bool {
+			return prior.PhysicalInvocationID == call.ReusedFromPhysicalInvocationID
+		})
+		if idx < 0 {
+			return false
+		}
+		prior := calls[idx]
+		if prior.ParentInvocationID == call.ParentInvocationID || prior.AgentName != call.AgentName ||
+			prior.JobID != call.JobID || prior.Stage != call.Stage || prior.PhysicalUnit != call.PhysicalUnit ||
+			prior.CandidateExactSetDigest != call.CandidateExactSetDigest || prior.ResultDigest != call.ResultDigest ||
+			prior.Status != k12.ModelInvocationSucceeded || !validModelInvocationDigest(prior.RequestDigest) {
+			return false
+		}
+		call = prior
+	}
+	return true
+}
+
 // 裁决只授权当前一题，整页计划摘要与单题目标集合分别核对。
 func referenceAdjudicationMatchesTarget(proof *k12.ModelPhysicalInvocation, planDigest, targetID string) bool {
 	if proof == nil || proof.Stage != k12.GradingStageRecognizing || proof.Status != k12.ModelInvocationSucceeded ||
-		proof.ReusedFromPhysicalInvocationID != "" || proof.PlanDigest != planDigest || !validModelInvocationDigest(proof.RequestDigest) {
+		proof.PlanDigest != planDigest || !validModelInvocationDigest(proof.RequestDigest) {
 		return false
 	}
 	digest, err := k12.RecognitionLayoutTargetExactSetDigestV2([]string{targetID})
@@ -526,7 +554,7 @@ func (o *GradingOrchestrator) referenceFromReviewedWorksheet(ctx context.Context
 		if !first && call.PhysicalUnit != batch.PhysicalUnit {
 			continue
 		}
-		if call.Status != k12.ModelInvocationSucceeded || call.ReusedFromPhysicalInvocationID != "" || !validModelInvocationDigest(call.RequestDigest) ||
+		if !referenceObservationConfirmed(call, calls) ||
 			(!first && (call.PlanDigest != plan.AuthorizedPlanDigest || call.CandidateExactSetDigest != batch.ExactSetDigest)) {
 			return printedReference{}, false, nil
 		}
@@ -761,10 +789,10 @@ func corroboratedPrintedReference(source string, target k12.RecognitionLayoutTar
 }
 
 // 仅肯定印刷内容清楚的完整分句可忽略。剩余分句按各自的题面和笔迹来源判断。
-var worksheetPrintedAnswerFrame = regexp.MustCompile(`(?:预印|印刷)(?:的)?(?:答题框|作答框|填空框|方框|括号|横线|分数线|空格)`)
+var worksheetPrintedAnswerFrame = regexp.MustCompile(`(?:预印|印刷)(?:的)?(?:答题框|作答框|填空框|填空处|方框|括号|横线|分数线|空格)`)
 var worksheetHandwritingTerms = strings.NewReplacer("可辨认的填字", "可辨认的手写答案", "是否有填写", "是否有手写作答", "填写内容", "手写作答内容", "手写算式", "手写作答")
 var worksheetAnswerSlotLocation = regexp.MustCompile(`(?:末尾|题末|底部|最后)[^，。；,;]*(?:填空|答题框|作答栏|空格|一格)`)
-var worksheetWritingMention = regexp.MustCompile(`(?i)手写|笔迹|笔画|填字|填写|填答|作答|墨迹|填空[中内]|答案[栏框]|handwrit|filled answer|answer box`)
+var worksheetWritingMention = regexp.MustCompile(`(?i)手写|笔迹|笔画|填字|填写|填答|作答|墨迹|填空[中内]|答案(?:[栏框]|字迹)|handwrit|filled answer|answer box`)
 
 // 遮挡的施事可以是笔迹，真正需要归属的是被遮挡的对象。
 var worksheetOccludedObject = regexp.MustCompile(`(?:盖住|遮住|覆盖|挡住|遮挡)(?:了|住)?(.+)$`)

@@ -382,6 +382,50 @@ func TestPrintedReferenceTargetScope(t *testing.T) {
 	}
 }
 
+func TestReferenceObservationMustTraceToSameSuccessfulSource(t *testing.T) {
+	source := k12.ModelPhysicalInvocation{
+		AgentName: "tutor", JobID: "job", PhysicalInvocationID: "original", ParentInvocationID: "initial",
+		Stage: k12.GradingStageRecognizing, Status: k12.ModelInvocationSucceeded,
+		PhysicalUnit: "layout_adjudicate_0001", CandidateExactSetDigest: "sha256:" + strings.Repeat("b", 64),
+		RequestDigest: "sha256:" + strings.Repeat("a", 64), ResultDigest: "sha256:" + strings.Repeat("f", 64),
+	}
+	copy := source
+	copy.PhysicalInvocationID, copy.ParentInvocationID, copy.ReusedFromPhysicalInvocationID = "copy", "next", source.PhysicalInvocationID
+	if !referenceObservationConfirmed(copy, []k12.ModelPhysicalInvocation{source, copy}) || referenceObservationConfirmed(copy, nil) {
+		t.Fatal("a reused observation needs the original receipt")
+	}
+	for _, change := range []func(*k12.ModelPhysicalInvocation){
+		func(r *k12.ModelPhysicalInvocation) { r.JobID = "other" },
+		func(r *k12.ModelPhysicalInvocation) { r.AgentName = "another" },
+		func(r *k12.ModelPhysicalInvocation) { r.Status = k12.ModelInvocationOutcomeUnknown },
+		func(r *k12.ModelPhysicalInvocation) { r.PhysicalUnit = "layout_review_batch_0001" },
+		func(r *k12.ModelPhysicalInvocation) { r.ResultDigest = "sha256:" + strings.Repeat("d", 64) },
+		func(r *k12.ModelPhysicalInvocation) { r.CandidateExactSetDigest = "different" },
+		func(r *k12.ModelPhysicalInvocation) { r.ReusedFromPhysicalInvocationID = copy.PhysicalInvocationID },
+	} {
+		invalid := source
+		change(&invalid)
+		if referenceObservationConfirmed(copy, []k12.ModelPhysicalInvocation{invalid, copy}) {
+			t.Fatal("unverified evidence was treated as a successful source")
+		}
+	}
+}
+
+func TestPrintedSlotWritingRiskPreservesOnlyKnownSource(t *testing.T) {
+	for _, tc := range []struct {
+		note string
+		want bool
+	}{
+		{"印刷填空处有手写内容；最后一个填空区域受遮挡，答案字迹不清。", true},
+		{"印刷填空处有手写内容；题干单位被遮挡，答案字迹不清。", false},
+		{"印刷填空处被笔迹遮挡，距离为5米或8米。", false},
+	} {
+		if worksheetSignalsAllowReference([]string{tc.note}, false) != tc.want {
+			t.Errorf("unexpected risk attribution: %s", tc.note)
+		}
+	}
+}
+
 func TestTravelReferencePreservesAllCorroboratedWorksheetQuestions(t *testing.T) {
 	const main = "小宁3/5小时走了6千米，按相同的速度，她每小时走多少千米？"
 	const diagram = "1小时走了？km；1/5小时走了？km；3/5小时走了6km。"
