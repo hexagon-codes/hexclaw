@@ -47,12 +47,27 @@ func NewManager(store storage.Store, cfg config.MemoryConfig) *Manager {
 	}
 }
 
+type transientTurnKey struct{}
+
+// WithTransientTurn 供已有独立持久回执的后台任务使用。身份和工具权限不变，不读写用户聊天记录。
+func WithTransientTurn(ctx context.Context) context.Context {
+	return context.WithValue(ctx, transientTurnKey{}, true)
+}
+
+func transientTurn(ctx context.Context) bool {
+	v, _ := ctx.Value(transientTurnKey{}).(bool)
+	return v
+}
+
 // GetOrCreate 获取或创建会话
 //
 // 会话 scope = (UserID, Platform, InstanceID, ChatID)，确保多实例不串上下文。
 // 如果 sessionID 不为空且存在，返回已有会话。
 // 如果 sessionID 为空或不存在，创建新会话。
 func (m *Manager) GetOrCreate(ctx context.Context, msg *adapter.Message) (*storage.Session, error) {
+	if transientTurn(ctx) {
+		return &storage.Session{ID: "sess-" + idgen.ShortID(), UserID: msg.UserID, Platform: string(msg.Platform)}, nil
+	}
 	// 路由可按实例名匹配；会话归属只认入站账号，不随显示名复用或漂移。
 	instanceID := msg.InstanceID
 	if msg.Platform == adapter.PlatformDingtalk {
@@ -133,6 +148,9 @@ type messageMetadata struct {
 
 // SaveUserMessage 保存用户消息到会话。
 func (m *Manager) SaveUserMessage(ctx context.Context, sessionID string, msg *adapter.Message) error {
+	if transientTurn(ctx) {
+		return nil
+	}
 	if ChatRegenerationFromContext(ctx).matches(sessionID, requestIDFromMetadata(msg.Metadata)) {
 		return nil // 原用户及其附件保留同一条持久记录。
 	}
@@ -363,6 +381,9 @@ func (m *Manager) SaveAssistantReply(ctx context.Context, sessionID, content str
 		}
 		msg.Attachments = string(encoded)
 	}
+	if transientTurn(ctx) {
+		return msg, nil
+	}
 	if err := persistProviderOutputHistory(ctx, msg); err != nil {
 		return nil, err
 	}
@@ -548,6 +569,9 @@ func (m *Manager) contextMessageLimit() int {
 }
 
 func (m *Manager) BuildContext(ctx context.Context, sessionID string) ([]hexagon.Message, error) {
+	if transientTurn(ctx) {
+		return nil, nil
+	}
 	var records []*storage.MessageRecord
 	if stage := ChatRegenerationFromContext(ctx); stage != nil && stage.snapshot.Source.SessionID == sessionID {
 		records = stage.snapshot.Prefix

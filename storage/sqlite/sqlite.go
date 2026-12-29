@@ -525,6 +525,7 @@ func (s *Store) FindSessionByScope(ctx context.Context, userID, platform, instan
 		`SELECT `+sessionCols+`
 		 FROM sessions
 		 WHERE user_id = ? AND platform = ? AND instance_id = ? AND chat_id = ? AND status = 1
+		   AND COALESCE(parent_session_id, '') = ''
 		 ORDER BY updated_at DESC, created_at DESC
 		 LIMIT 1`,
 		userID, platform, instanceID, chatID,
@@ -803,6 +804,48 @@ func (s *Store) updateMessageMetadata(ctx context.Context, id, metadata string, 
 	return nil
 }
 
+// 批量改变消息后，按提交前的同一份消息集合计算计数、消耗和末条预览。
+func refreshSessionProjection(ctx context.Context, tx *sql.Tx, sessionID string, updatedAt time.Time) error {
+	var count, promptTokens, completionTokens int
+	var lastContent string
+	if err := tx.QueryRowContext(ctx, `
+		SELECT
+			COUNT(*),
+			COALESCE(SUM(prompt_tokens), 0),
+			COALESCE(SUM(completion_tokens), 0),
+			COALESCE((
+				SELECT content
+				FROM messages
+				WHERE session_id = ?
+				ORDER BY created_at DESC, rowid DESC
+				LIMIT 1
+			), '')
+		FROM messages
+		WHERE session_id = ?`,
+		sessionID, sessionID,
+	).Scan(&count, &promptTokens, &completionTokens, &lastContent); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE sessions SET
+			updated_at = ?,
+			message_count = ?,
+			total_prompt_tokens = ?,
+			total_completion_tokens = ?,
+			last_message_preview = ?
+		WHERE id = ?`,
+		updatedAt,
+		count,
+		promptTokens,
+		completionTokens,
+		previewByteLimit(lastContent, 200),
+		sessionID,
+	); err != nil {
+		return err
+	}
+	return nil
+}
+
 // DeleteMessage 删除单条消息
 func (s *Store) DeleteMessage(ctx context.Context, id string) error {
 	err := s.withMessageMutation(ctx, func() error {
@@ -825,41 +868,7 @@ func (s *Store) DeleteMessage(ctx context.Context, id string) error {
 			return err
 		}
 
-		var count, promptTokens, completionTokens int
-		var lastContent string
-		if err := tx.QueryRowContext(ctx, `
-			SELECT
-				COUNT(*),
-				COALESCE(SUM(prompt_tokens), 0),
-				COALESCE(SUM(completion_tokens), 0),
-				COALESCE((
-					SELECT content
-					FROM messages
-					WHERE session_id = ?
-					ORDER BY created_at DESC, rowid DESC
-					LIMIT 1
-				), '')
-			FROM messages
-			WHERE session_id = ?`,
-			sessionID, sessionID,
-		).Scan(&count, &promptTokens, &completionTokens, &lastContent); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `
-			UPDATE sessions SET
-				updated_at = ?,
-				message_count = ?,
-				total_prompt_tokens = ?,
-				total_completion_tokens = ?,
-				last_message_preview = ?
-			WHERE id = ?`,
-			time.Now(),
-			count,
-			promptTokens,
-			completionTokens,
-			previewByteLimit(lastContent, 200),
-			sessionID,
-		); err != nil {
+		if err := refreshSessionProjection(ctx, tx, sessionID, time.Now()); err != nil {
 			return err
 		}
 		return tx.Commit()
@@ -1279,15 +1288,24 @@ func (s *Store) ForkSession(ctx context.Context, sourceSessionID, messageID, use
 	forkPrefix := "msg-fork-" + strings.TrimPrefix(newSessionID, "sess-") + "-"
 	_, err = tx.ExecContext(ctx,
 		`INSERT INTO messages (`+messageCols+`, context_compaction_id)
-			 SELECT ? || m.rowid, ?, m.parent_id, m.role, m.content, m.content_type, m.metadata, m.feedback,
+			 SELECT ? || m.rowid, ?, CASE WHEN p.id IS NULL THEN '' ELSE ? || p.rowid END,
+			        m.role, m.content, m.content_type, m.metadata, m.feedback,
 			        m.model_name, m.prompt_tokens, m.completion_tokens, m.finish_reason, m.latency_ms, m.request_id, m.meta, m.attachments, m.created_at,
 			        CASE WHEN c.id IS NULL THEN '' ELSE ? || c.rowid END
 			 FROM messages m LEFT JOIN messages c ON c.id=m.context_compaction_id AND c.session_id=m.session_id AND c.rowid `+comparison+` ?
-		 WHERE m.session_id = ? AND m.rowid `+comparison+` ?`,
-		forkPrefix, newSessionID, forkPrefix, msgRowID, sourceSessionID, msgRowID,
+			 LEFT JOIN messages p ON p.id=m.parent_id AND p.session_id=m.session_id AND p.rowid `+comparison+` ?
+		 WHERE m.session_id = ? AND m.rowid `+comparison+` ? ORDER BY m.rowid`,
+		forkPrefix, newSessionID, forkPrefix, forkPrefix, msgRowID, msgRowID, sourceSessionID, msgRowID,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("复制消息失败: %w", err)
+	}
+	if err := refreshSessionProjection(ctx, tx, newSessionID, now); err != nil {
+		return nil, err
+	}
+	forkSession, err = scanSession(tx.QueryRowContext(ctx, `SELECT `+sessionCols+` FROM sessions WHERE id=?`, newSessionID))
+	if err != nil {
+		return nil, err
 	}
 
 	if err := tx.Commit(); err != nil {
