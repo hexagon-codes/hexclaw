@@ -8,7 +8,7 @@ hexclaw 是 Hexagon 生态的 **L3 应用**（IM 适配器 / 网关 / Skill / �
 
 ## 本地开发
 
-主 CI 的 macOS sandbox 固定使用 `macos-15`（arm64）；render 工作流固定使用 `macos-15-intel`（x86_64），执行完整的构建、render 包和 API render 测试。`macos-14` runner 已退役；迁移保留现有任务、矩阵与门禁，不使用浮动 `macos-latest` 替代版本管理。
+主 CI 的 macOS sandbox 固定使用 `macos-15`（arm64）；render 工作流固定使用 `macos-15-intel`（x86_64），执行完整的构建、render 包和 API render 测试。macOS render 使用固定官方 Pandoc 3.9.0.2 与 Typst 0.13.1 预编译归档并核对 SHA-256，与 Docker 渲染版本一致。`macos-14` runner 已退役；迁移保留现有任务、矩阵与门禁，不使用浮动 `macos-latest` 替代版本管理。
 
 当前依赖 Toolkit `v0.3.10`，最低 Go 版本为 `1.27.5`。CI 与 Release 从 `go.mod` 读取版本，Docker builder 使用同版 Go；手动 Sandbox CodeExec 默认检出同一 Toolkit tag，显式指定其他 ref 的能力保持不变。
 

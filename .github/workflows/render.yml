@@ -56,9 +56,24 @@ jobs:
       - name: Install pandoc + typst (macOS)
         if: matrix.os == 'macos-15-intel'
         run: |
-          brew install pandoc typst
-          pandoc --version | head -1
-          typst --version
+          set -euo pipefail
+          work_dir="$(mktemp -d "${RUNNER_TEMP}/hexclaw-render.XXXXXX")"
+          tools_dir="$work_dir/bin"
+          mkdir -p "$tools_dir"
+
+          curl -fSL https://github.com/jgm/pandoc/releases/download/3.9.0.2/pandoc-3.9.0.2-x86_64-macOS.zip -o "$work_dir/pandoc.zip"
+          echo "b9fbceabccbc8f34ac021a50483fc32f8160568d0b4b2c22d81bb29e3054fd82  $work_dir/pandoc.zip" | shasum -a 256 -c -
+          unzip -q "$work_dir/pandoc.zip" -d "$work_dir"
+          install -m 755 "$work_dir/pandoc-3.9.0.2-x86_64/bin/pandoc" "$tools_dir/pandoc"
+
+          curl -fSL https://github.com/typst/typst/releases/download/v0.13.1/typst-x86_64-apple-darwin.tar.xz -o "$work_dir/typst.tar.xz"
+          echo "4dabfe647f7f01ed9cc13ad8196a6c7f5e16f0732821b522d50740d3a9f5207b  $work_dir/typst.tar.xz" | shasum -a 256 -c -
+          tar xJf "$work_dir/typst.tar.xz" -C "$work_dir"
+          install -m 755 "$work_dir/typst-x86_64-apple-darwin/typst" "$tools_dir/typst"
+
+          echo "$tools_dir" >> "$GITHUB_PATH"
+          "$tools_dir/pandoc" --version
+          "$tools_dir/typst" --version
 
       - name: Install pandoc + typst (Windows)
         if: matrix.os == 'windows-2022'
