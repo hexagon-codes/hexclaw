@@ -27,7 +27,8 @@ func validK12GradingBudgetConfig() K12GradingBudgetConfig {
 func TestDefaultK12GradingBudgetProvidesRunnableOperationalBaseline(t *testing.T) {
 	want := validK12GradingBudgetConfig()
 	want.PolicyVersion = 2
-	want.AssessingBuckets[0].Seconds = 180
+	want.AssessingBuckets[0].Seconds = 360
+	want.AssessingBuckets[1].Seconds = 360
 	want.AssessingBuckets[2].Seconds = 840
 	want.AssessingBuckets[3].Seconds = 1080
 	want.RecognitionPlanVersion = 2

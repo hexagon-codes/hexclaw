@@ -654,6 +654,11 @@ func (c *ImageTaskCoordinator) createImageTaskPage(ctx context.Context, in Creat
 	now := c.now()
 	dispatchID := c.id("dispatch")
 	invocationID := c.id("classification")
+	// 仅新建分类调用使用独立上限。识题和后续任务沿用原策略，恢复只读冻结快照。
+	classificationRoute := route
+	if classificationRoute.TimeoutMS == int(imageTaskDefaultProviderTimeout/time.Millisecond) {
+		classificationRoute.TimeoutMS = int(4 * time.Minute / time.Millisecond)
+	}
 	dispatch := k12.ImageTaskDispatch{
 		DispatchID: dispatchID, OwnerScope: in.OwnerScope,
 		AgentName: in.AgentName, LearnerID: in.LearnerID,
@@ -664,7 +669,7 @@ func (c *ImageTaskCoordinator) createImageTaskPage(ctx context.Context, in Creat
 		RoutingProvenance:           k12.ImageTaskRoutingModelClassified,
 		CreativeEntry:               in.CreativeEntry,
 		OperationRouteRequest:       in.RouteRequest,
-		ClassificationRouteSnapshot: route, ClassificationInvocationID: invocationID,
+		ClassificationRouteSnapshot: classificationRoute, ClassificationInvocationID: invocationID,
 		RoutePolicySnapshot: route, IdempotencyKey: idempotencyKey,
 		AttemptGeneration:         in.AttemptGeneration,
 		AutomaticBudgetSeconds:    k12.ImageTaskAutomaticBudgetSeconds,
@@ -678,7 +683,7 @@ func (c *ImageTaskCoordinator) createImageTaskPage(ctx context.Context, in Creat
 		InvocationID: invocationID, AgentName: in.AgentName, DispatchID: dispatchID,
 		Operation:     k12.ImageTaskOperationClassification,
 		OperationKey:  "dispatch:" + dispatchID + ":classification",
-		RequestDigest: dispatch.RequestDigest, RouteSnapshot: route,
+		RequestDigest: dispatch.RequestDigest, RouteSnapshot: classificationRoute,
 		Status: k12.ImageTaskInvocationPrepared, Attempt: 1,
 		DeadlineAt: dispatch.AutomaticDeadlineAt,
 		CreatedAt:  now, UpdatedAt: now,

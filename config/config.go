@@ -119,8 +119,8 @@ func DefaultK12GradingBudget() K12GradingBudgetConfig {
 		RenderingSeconds:       60,
 		ProjectingSeconds:      60,
 		AssessingBuckets: []K12AssessingBudgetBucketConfig{
-			{MaxProblems: 1, Seconds: 180},
-			{MaxProblems: 8, Seconds: 180},
+			{MaxProblems: 1, Seconds: 360},
+			{MaxProblems: 8, Seconds: 360},
 			{MaxProblems: 16, Seconds: 840},
 			{MaxProblems: 32, Seconds: 1080},
 		},
