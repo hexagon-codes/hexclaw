@@ -12,10 +12,12 @@ import (
 const tutorOrdinal = "[0-9一二三四五六七八九十百]+"
 
 var (
-	tutorQuestionNumber = regexp.MustCompile("第(" + tutorOrdinal + ")(?:大题|题|部分|单元)(?:(?:的)?(?:第[(（]?(" + tutorOrdinal + ")[)）]?(?:小题|小问|问)|[(（](" + tutorOrdinal + ")[)）]))?|第[(（]?(" + tutorOrdinal + ")[)）]?(?:小题|小问|问)")
-	tutorNumberList     = regexp.MustCompile("第" + tutorOrdinal + "(?:[、,，和与至及到或-]第?" + tutorOrdinal + ")+(?:小题|题|问)")
-	tutorExpression     = regexp.MustCompile("(?i)[0-9xyz)](?:[+×÷=*/＝−-])[0-9xyz(]")
-	tutorValue          = regexp.MustCompile("[0-9]+(?:[.][0-9]+)?|[零一二三四五六七八九十百千万两]+(?:个|元|角|盒|支|本|天|小时|米|千克|排|辆|人)")
+	tutorQuestionNumber  = regexp.MustCompile("第(" + tutorOrdinal + ")(?:大题|题|部分)(?:(?:的)?(?:第[(（]?(" + tutorOrdinal + ")[)）]?(?:小题|小问|问)|[(（](" + tutorOrdinal + ")[)）]))?|第[(（]?(" + tutorOrdinal + ")[)）]?(?:小题|小问|问)")
+	tutorUnitQuestion    = regexp.MustCompile("第(" + tutorOrdinal + ")单元(?:的)?第[(（]?(" + tutorOrdinal + ")[)）]?(?:小题|小问|题|问)")
+	tutorFractionMention = regexp.MustCompile(`^(?:这道题|这题)?(?:里|中|里面|当中)?(?:的)?[0-9]+[/／][0-9]+(?:是|指|表示|代表|意味|怎么|为何|为什么|从哪)`)
+	tutorNumberList      = regexp.MustCompile("第" + tutorOrdinal + "(?:[、,，和与至及到或-]第?" + tutorOrdinal + ")+(?:小题|题|问)")
+	tutorExpression      = regexp.MustCompile("(?i)[0-9xyz)](?:[+×÷=*/＝−-])[0-9xyz(]")
+	tutorValue           = regexp.MustCompile("[0-9]+(?:[.][0-9]+)?|[零一二三四五六七八九十百千万两]+(?:个|元|角|盒|支|本|天|小时|米|千克|排|辆|人)")
 )
 
 func tutorReference(query string) (number string, multiple, standalone bool) {
@@ -31,6 +33,8 @@ func tutorReference(query string) (number string, multiple, standalone bool) {
 	if tutorNumberList.MatchString(text) {
 		return "", true, false
 	}
+	// 单元只是层级，只有明确指向下级试题才构成定位。
+	text = tutorUnitQuestion.ReplaceAllString(text, "第${1}大题第${2}小题")
 	refs := tutorQuestionNumber.FindAllStringSubmatch(text, -1)
 	for _, ref := range refs {
 		var path []string
@@ -51,6 +55,11 @@ func tutorReference(query string) (number string, multiple, standalone bool) {
 		number = key
 	}
 	body := tutorQuestionNumber.ReplaceAllString(text, "")
+	// 追问中被解释的一个分数不是自足的除法计算题。
+	if (number != "" || tutorQueryContains(text, "这题", "这道题")) && tutorFractionMention.MatchString(body) &&
+		len(tutorValue.FindAllString(body, 3)) == 2 && !strings.ContainsAny(body, "=＝") {
+		return number, false, false
+	}
 	// 单纯提及计算步骤、改用另一种讲法或询问某个数值，仍可能是对原题的追问。
 	// 确认本轮有独立条件与所求，或清晰的完整算式时，不关联历史图片。
 	ask := tutorQueryContains(body, "多少", "几", "多久", "多长", "多远", "多大", "求出", "求解", "howmany", "howmuch")

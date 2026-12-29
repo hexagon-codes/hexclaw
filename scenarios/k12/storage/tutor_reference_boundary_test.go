@@ -39,6 +39,11 @@ func TestTutorCurrentProblemAndNumberPath(t *testing.T) {
 		{"第2题（3）为什么这样算", usecase.TutorFollowupQuestion},
 		{"第三题请再讲讲", usecase.TutorFollowupQuestion},
 		{"这题为什么要除以四分之三？", usecase.TutorFollowupQuestion},
+		{"请总结第三单元的课文主题", usecase.TutorFollowupUnhandled},
+		{"第3题里的2/7代表什么？", usecase.TutorFollowupQuestion},
+		{"第3题中的七分之二表示什么？", usecase.TutorFollowupQuestion},
+		{"这题中的2/7是多少？", usecase.TutorFollowupQuestion},
+		{"第3题：计算2/7+5/7等于多少？", usecase.TutorFollowupUnhandled},
 	} {
 		input := usecase.TutorFollowupInput{OwnerScope: ref.OwnerScope, AgentName: ref.AgentName, ConversationKey: ref.ConversationKey, MessageID: "m-" + tc.query, Query: tc.query}
 		got, err := deps.ResolveTutorFollowup(t.Context(), input)

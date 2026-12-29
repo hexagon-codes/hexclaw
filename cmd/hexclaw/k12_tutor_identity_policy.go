@@ -54,6 +54,8 @@ func k12PhotoNoticeExplanation(locale, stage string) string {
 	}
 	var prefix string
 	switch stage {
+	case string(k12.ImageTaskOperationClassification):
+		prefix = "图片已收到。图片分类请求已发出，但尚未收到可确认的结果，还没进入识题和解题。"
 	case k12.GradingStageRecognizing:
 		prefix = "图片已收到。识题请求已发出，但没有收到可确认的识题结果，所以还没进入解题。"
 	case k12.GradingStageAssessing:

@@ -101,6 +101,8 @@ func TestK12DingTalkUnconfirmedPhotoFollowup(t *testing.T) {
 		}
 	}
 	run(`CREATE TABLE im_photo_intakes(platform,instance_id,chat_id,sender_id,provider_message_id,route_json,page_count,received_at_ms);
+	CREATE TABLE k12_image_task_dispatches(dispatch_id,agent_name,status,classification_invocation_id,target_object_id);
+	CREATE TABLE k12_image_task_invocations(agent_name,dispatch_id,operation,attempt,created_at,status);
 	CREATE TABLE k12_im_inbound_receipts(receipt_id,platform,instance_id,chat_id,provider_message_id,owner_scope,agent_name,binding_id,page_count);
 	CREATE TABLE k12_im_inbound_pages(receipt_id,source_receipt_id);
 	CREATE TABLE k12_im_inbound_dispatches(receipt_id,image_task_id,final_artifact_id);
@@ -149,6 +151,21 @@ func TestK12DingTalkUnconfirmedPhotoFollowup(t *testing.T) {
 	run(`UPDATE k12_grading_jobs SET failed_stage='assessing',failure_kind='item_invocation_outcome_unknown'`)
 	check("bot-1", "parent", unknown, "photo", "图片已识别")
 	run(`UPDATE k12_grading_jobs SET status='completed'`)
+	check("bot-1", "parent", unknown, "notice", "无法把")
+	run(`DELETE FROM k12_homework_submissions;
+	INSERT INTO k12_image_task_dispatches VALUES('task','child-tutor','failed','initial','');
+	INSERT INTO k12_image_task_invocations VALUES('child-tutor','task','classification',1,110,'outcome_unknown')`)
+	check("bot-1", "parent", unknown, "notice", "分类")
+	check("bot-1", "parent", unknown, "photo", "分类")
+	run(`UPDATE k12_image_task_dispatches SET status='routing'`)
+	check("bot-1", "parent", unknown, "photo", "分类")
+	run(`UPDATE k12_image_task_dispatches SET status='cancelled'`)
+	check("bot-1", "parent", unknown, "notice", "无法把")
+	run(`UPDATE k12_image_task_dispatches SET status='failed'`)
+	check("bot-1", "other", unknown, "photo", "无法把")
+	check("bot-2", "parent", unknown, "notice", "无法把")
+	check("bot-1", "parent", unknown, "", "无法把")
+	run(`INSERT INTO k12_image_task_invocations VALUES('child-tutor','task','classification',2,140,'succeeded')`)
 	check("bot-1", "parent", unknown, "notice", "无法把")
 }
 

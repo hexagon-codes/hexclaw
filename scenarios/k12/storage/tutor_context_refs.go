@@ -60,7 +60,7 @@ func (s *Store) UnconfirmedPhotoStage(ctx context.Context, receipt InboundPhotoR
 		FROM im_photo_intakes i
 		WHERE i.platform=?1 AND i.instance_id=?2 AND i.chat_id=?3 AND i.sender_id=?4
 	)
-	SELECT j.failed_stage, dr.updated_at
+	SELECT CASE WHEN h.dispatch_id IS NULL THEN 'classification' ELSE j.failed_stage END, dr.updated_at
 	FROM inbox i JOIN k12_im_inbound_receipts r
 		ON r.platform=?1 AND r.instance_id=?2 AND r.chat_id=?3 AND r.provider_message_id=i.provider_message_id
 	JOIN k12_im_inbound_pages p ON p.source_receipt_id=r.receipt_id
@@ -69,13 +69,22 @@ func (s *Store) UnconfirmedPhotoStage(ctx context.Context, receipt InboundPhotoR
 		AND dr.platform=r.platform AND dr.instance_id=r.instance_id AND dr.chat_id=r.chat_id
 		AND dr.object_kind='dingtalk_photo_status_notice' AND dr.object_id=p.receipt_id||':outcome_unknown'
 		AND dr.status='delivered' AND dr.part_kind='markdown'
-	JOIN k12_homework_submissions h ON h.agent_name=r.agent_name AND h.dispatch_id=d.image_task_id
-	JOIN k12_grading_jobs j ON j.agent_name=h.agent_name AND j.record_id=h.grading_job_id
+	LEFT JOIN k12_homework_submissions h ON h.agent_name=r.agent_name AND h.dispatch_id=d.image_task_id
+	LEFT JOIN k12_grading_jobs j ON j.agent_name=h.agent_name AND j.record_id=h.grading_job_id
 	WHERE r.owner_scope=?5 AND r.agent_name=?6 AND r.binding_id=?7 AND r.page_count=i.page_count
 		AND json_extract(i.route_json,'$.AgentName')=r.agent_name AND json_extract(i.route_json,'$.BindingID')=r.binding_id
-		AND d.final_artifact_id='' AND j.status='outcome_unknown'
-		AND (j.failure_kind='provider_outcome_unknown' OR
-			(j.failed_stage='assessing' AND j.failure_kind='item_invocation_outcome_unknown'))
+		AND d.final_artifact_id='' AND (
+			(j.status='outcome_unknown' AND (j.failure_kind='provider_outcome_unknown' OR
+				(j.failed_stage='assessing' AND j.failure_kind='item_invocation_outcome_unknown')))
+			OR (h.dispatch_id IS NULL AND EXISTS (
+				SELECT 1 FROM k12_image_task_dispatches t
+				WHERE t.agent_name=r.agent_name AND t.dispatch_id=d.image_task_id
+					AND t.status IN ('routing','failed') AND t.classification_invocation_id <> ''
+					AND t.target_object_id=''
+					AND (SELECT v.status FROM k12_image_task_invocations v
+						WHERE v.agent_name=t.agent_name AND v.dispatch_id=t.dispatch_id AND v.operation='classification'
+						ORDER BY v.attempt DESC,v.created_at DESC LIMIT 1)='outcome_unknown'
+			)))
 		AND ((?8='' AND i.recency=1 AND i.ties=1 AND i.page_count=1)
 		  OR (?8<>'' AND (dr.external_message_id=?8 OR (i.page_count=1 AND r.provider_message_id=?8))))
 	LIMIT 2`
