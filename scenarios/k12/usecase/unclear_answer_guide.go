@@ -733,7 +733,8 @@ func worksheetTargetObservations(initial, reviewed string, target k12.Recognitio
 // 仅在完整主问与后续演算能分界，三份独立观察都证实同一主问时，
 // 把局限在下方演算或填空的风险留给作答。附加问项不随主问进入参考解。
 var worksheetTailPosition = regexp.MustCompile(`(?i)下方|底缘|下边缘|bottom|below`)
-var worksheetTailContent = regexp.MustCompile(`(?i)讲解|解说|填空|作答|笔迹|手写|演算|fill-in|blank|handwrit|worked example`)
+var worksheetTailContent = regexp.MustCompile(`(?i)讲解|解说|作答|笔迹|手写|演算|handwrit|worked example`)
+var worksheetFillIn = regexp.MustCompile(`(?i)填空|空格|fill[- ]in|\bblanks?\b`)
 var worksheetMainRisk = regexp.MustCompile(`(?i)首行|开头|题干|主问|条件|速度|距离|路程|用时|单位|分母|分子|冲突|不一致|first line|main question|condition|speed|distance|unit|conflict`)
 
 func verifiedWorksheetMain(source string, pair []worksheetReading, adjudication worksheetReading) (string, bool) {
@@ -742,11 +743,16 @@ func verifiedWorksheetMain(source string, pair []worksheetReading, adjudication 
 		return "", false
 	}
 	separate := false
-	for _, read := range []worksheetReading{pair[0], pair[1], adjudication} {
+	for i, read := range []worksheetReading{pair[0], pair[1], adjudication} {
 		r := read.Recognition
 		prefix, fact, valid := elementarymath.TravelQuestionPrefix(r.Question)
 		if !valid || fact != travel || !k12.RecognitionSourceQuestionsEqualV1(main, prefix) ||
-			r.Confidence < ocrConfidenceConfirmationThreshold || disputedWorksheetQuantity(r.Signals) {
+			disputedWorksheetQuantity(r.Signals) {
+			return "", false
+		}
+		// 初读置信度覆盖整页笔迹。仅当初读风险明确局限在页尾时，允许
+		// 两次独立的清晰复读证明主问。初读仍必须逐字、逐量一致。
+		if r.Confidence < ocrConfidenceConfirmationThreshold && (i != 0 || len(r.Signals) == 0) {
 			return "", false
 		}
 		end := strings.IndexAny(r.Question, "？?")
@@ -759,8 +765,12 @@ func verifiedWorksheetMain(source string, pair []worksheetReading, adjudication 
 			separate = true
 		}
 		for _, signal := range r.Signals {
-			if worksheetMainRisk.MatchString(signal) || !worksheetTailContent.MatchString(signal) ||
-				(!worksheetEndPosition.MatchString(signal) && !worksheetTailPosition.MatchString(signal)) {
+			// “题干下方”描述位置，其他位置的“题干”仍然是印刷内容风险。
+			risk := strings.TrimPrefix(strings.TrimPrefix(signal, "题干下方"), "主问下方")
+			// 已精确解析的封闭主问没有填空。指向填空的观察由后续问项承担；
+			// 只有笼统的字迹风险时仍须明确位置，不能把主问的风险移至页尾。
+			located := worksheetEndPosition.MatchString(signal) || worksheetTailPosition.MatchString(signal)
+			if worksheetMainRisk.MatchString(risk) || (!worksheetFillIn.MatchString(signal) && !(located && worksheetTailContent.MatchString(signal))) {
 				return "", false
 			}
 		}

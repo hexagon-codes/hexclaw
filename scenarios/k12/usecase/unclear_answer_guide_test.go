@@ -429,6 +429,8 @@ func TestWorksheetFollowingWorkNeverProvesExtraConditions(t *testing.T) {
 	}{
 		{main, note, true},
 		{main, "The bottom fill-in is clipped.", true},
+		{main, "Part of the fill-in blanks is cropped.", true},
+		{main, "Fill-in overlaps the distance unit.", false},
 		{main, "题目下方有带空格的印刷讲解，不能确定是否属于本题作答。", true},
 		{main + "另一问如何计算？", note, false},
 		{main, note + "距离的单位可能有误。", false},
@@ -440,6 +442,36 @@ func TestWorksheetFollowingWorkNeverProvesExtraConditions(t *testing.T) {
 		got, ok := verifiedWorksheetMain(main, []worksheetReading{reading(main+tail, ""), reading(main, note)}, reading(tc.text, tc.note))
 		if ok != tc.want || ok && got != main {
 			t.Errorf("unexpected proof: %q %q, got %q %v", tc.text, tc.note, got, ok)
+		}
+	}
+}
+
+func TestWorksheetMainNeedsTwoIndependentClearReads(t *testing.T) {
+	const main = "小青用2小时走了6千米，按相同的速度，她每小时走多少千米？"
+	var first, review, adjudication worksheetReading
+	first.Recognition.Question = main + "从上图看出：已知（ ）份。由此推算出：6÷2。"
+	first.Recognition.Signals = []string{"末尾填空手写模糊"}
+	first.Recognition.Confidence = .81
+	review.Recognition.Question = main
+	review.Recognition.Signals = []string{"题干下方的手写填空有遮挡"}
+	review.Recognition.Confidence = .97
+	adjudication.Recognition.Question = main
+	adjudication.Recognition.Confidence = .98
+	for _, tc := range []struct {
+		firstRisk        string
+		reviewConfidence float64
+		want             bool
+	}{
+		{"末尾填空手写模糊", .97, true},
+		{"末尾填空手写模糊", .82, false},
+		{"末尾填空遮挡题干", .97, false},
+		{"主问下方还有路程条件", .97, false},
+		{"", .97, false},
+	} {
+		first.Recognition.Signals = []string{tc.firstRisk}
+		review.Recognition.Confidence = tc.reviewConfidence
+		if _, ok := verifiedWorksheetMain(main, []worksheetReading{first, review}, adjudication); ok != tc.want {
+			t.Fatalf("unexpected source proof for %q, review %g", tc.firstRisk, tc.reviewConfidence)
 		}
 	}
 }
