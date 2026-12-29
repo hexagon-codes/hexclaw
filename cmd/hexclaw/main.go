@@ -1930,10 +1930,9 @@ func runServe(configFile, feishuAppID, feishuSecret, telegramToken string, deskt
 		var providerAttempt *egress.ProviderAttempt
 		snapshot, gradingCall := k12.GradingModelSnapshotFromContext(ctx)
 		msg.Attachments = k12SolveSourceAttachments(ctx, spec)
-		if k12.IsMaterialPreparation(ctx) {
-			ctx = session.WithTransientTurn(ctx)
-		}
 		if k12.IsMaterialPreparation(ctx) || gradingCall {
+			// 任务账本负责结果与恢复，子调用保留用户身份和工具权限，不生成聊天会话。
+			ctx = session.WithTransientTurn(ctx)
 			if msg.Metadata == nil {
 				msg.Metadata = map[string]string{}
 			}

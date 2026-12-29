@@ -231,7 +231,7 @@ func TestVerificationCompleteCandidateKeepsCompoundAuditAndRecovery(t *testing.T
 		unknownCalls++
 		return SubAgentResult{}, unknown
 	}, nil)
-	_, _, _, _, _, err := unknownSolve.verifySolutionWithGuides(t.Context(), problem, "已保存的完整求解", candidate, "小学数学", nil)
+	_, _, _, _, _, _, err := unknownSolve.verifySolutionWithGuides(t.Context(), problem, "已保存的完整求解", candidate, "小学数学", nil)
 	if !errors.Is(err, unknown) || unknownCalls != 1 {
 		t.Fatalf("unknown failure was masked or repeated: err=%v calls=%d", err, unknownCalls)
 	}

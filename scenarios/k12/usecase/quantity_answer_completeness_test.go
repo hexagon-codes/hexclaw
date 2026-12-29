@@ -20,6 +20,28 @@ type quantityCompletenessSolver struct {
 	goalOnly           bool
 }
 
+func TestIncompletePhotoReferenceDistinguishesAnswerAndVerification(t *testing.T) {
+	for _, tc := range []struct {
+		problem, solution string
+		want              bool
+	}{
+		{"还剩多少米？", "答案：8×3，数值计算未完成。", true},
+		{"还剩多少米？", "答案：8×3，计算数值及代回核验未完成。", true},
+		{"还剩多少米？", "答案：8×3，数值计算及实际代回核验因缺少计算器未完成。", true},
+		{"还剩多少米？", "答案：24 米，未完成独立核验。", false},
+		{"还剩多少米？", "草稿计算未完成。\n答案：24 米", false},
+		{"只列式，不计算", "答案：8×3，计算未完成。", false},
+		{"树上有几只鸟？", "答案：0 只", false},
+	} {
+		got := incompletePhotoReference(GradeRequest{Subject: "数学", Problem: tc.problem}, SolveHomeworkResult{
+			Solution: tc.solution, Evidence: SolveEvidence{Verdict: VerdictUnverifiable, EvidenceType: EvidenceNone},
+		})
+		if got != tc.want {
+			t.Errorf("%q => %t", tc.solution, got)
+		}
+	}
+}
+
 func (s *quantityCompletenessSolver) QuantityAnswerCompleteness(problem, answer string) (bool, bool) {
 	s.calls++
 	s.answer = answer

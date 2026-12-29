@@ -439,10 +439,42 @@ func TestWorksheetFollowingWorkNeverProvesExtraConditions(t *testing.T) {
 		{strings.Replace(main, "3千米", "8千米", 1), note, false},
 		{"已知如图，求线段长度？", note, false},
 	} {
-		got, ok := verifiedWorksheetMain(main, []worksheetReading{reading(main+tail, ""), reading(main, note)}, reading(tc.text, tc.note))
+		got, ok := verifiedWorksheetMain(main, []worksheetReading{reading(main+tail, ""), reading(main, note)}, reading(tc.text, tc.note), false)
 		if ok != tc.want || ok && got != main {
 			t.Errorf("unexpected proof: %q %q, got %q %v", tc.text, tc.note, got, ok)
 		}
+	}
+}
+
+func TestWorksheetMainRequiresCleanConfirmationWhenReviewScopeIsUnclear(t *testing.T) {
+	const main = "小青用2小时走了6千米，按相同的速度，她每小时走多少千米？"
+	var reads [3]worksheetReading
+	for i := range reads {
+		reads[i].Recognition.Question = main
+		reads[i].Recognition.Confidence = .98
+	}
+	reads[0].Recognition.Question += "从上图看出：已知（ ）份。由此推算出：6÷2。"
+	for _, tc := range []struct {
+		risk          string
+		legible, want bool
+	}{
+		{"附加讲解可能被裁切", true, true},
+		{"后续说明超出裁片范围", true, true},
+		{"首句和后续说明均被裁切", true, false},
+		{"附加讲解可能被裁切", false, false},
+		{"第一句话的时间数字被遮住了", true, false},
+		{"最上面一行的数字完全看不清", true, false},
+		{"未能看清", true, false},
+		{"距离单位被裁切", true, false},
+	} {
+		reads[1].Recognition.Signals = []string{tc.risk}
+		if _, ok := verifiedWorksheetMain(main, reads[:2], reads[2], tc.legible); ok != tc.want {
+			t.Errorf("unexpected confirmation for %q", tc.risk)
+		}
+	}
+	reads[1].Recognition.Signals = nil
+	if _, ok := verifiedWorksheetMain(main, reads[:2], reads[2], false); ok {
+		t.Fatal("unexplained illegibility must not affirm the main question")
 	}
 }
 
@@ -470,7 +502,7 @@ func TestWorksheetMainNeedsTwoIndependentClearReads(t *testing.T) {
 	} {
 		first.Recognition.Signals = []string{tc.firstRisk}
 		review.Recognition.Confidence = tc.reviewConfidence
-		if _, ok := verifiedWorksheetMain(main, []worksheetReading{first, review}, adjudication); ok != tc.want {
+		if _, ok := verifiedWorksheetMain(main, []worksheetReading{first, review}, adjudication, true); ok != tc.want {
 			t.Fatalf("unexpected source proof for %q, review %g", tc.firstRisk, tc.reviewConfidence)
 		}
 	}
@@ -960,6 +992,60 @@ func TestUnclearQuantitySourceRetainsReferenceEligibilityAfterRestore(t *testing
 			after, _ := json.Marshal(q)
 			if string(before) != string(after) {
 				t.Fatal("reference eligibility changed recognized source facts")
+			}
+		})
+	}
+}
+
+func TestSharedWorksheetAnswerRiskDoesNotAuthorizePrintedChanges(t *testing.T) {
+	const stem = "每组占全部的几分之几？\n列式：________"
+	const note = "最后一个分数的分母附近有覆盖标记，部分笔画受遮挡。"
+	const slot = "填表：()=()×3/8"
+	for _, tc := range []struct {
+		name, text, signal string
+		deny               bool
+	}{
+		{"written fraction", stem, note, false},
+		{"tentative handwritten value", slot, "第二个括号内的手写数字上部被标记遮挡，暂读为4。", false},
+		{"source fraction", slot, note, true},
+		{"printed risk", stem, note + "印刷条件也缺失。", true},
+		{"no writing evidence", stem, note, true},
+		{"conflicting print", stem, note, true},
+		{"other target", stem, note, true},
+		{"mixed gap", stem, note, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q := unclearHandwritingQuestion()
+			q.SourceNumberPath = []string{"6", "(1)"}
+			q.RawTranscription, q.CanonicalMarkdown, q.Question = tc.text, tc.text, tc.text
+			q.EvidenceTranscriptions = []string{tc.text, tc.text}
+			q.AnswerState = AnswerStatePresent
+			q.AnswerRawTranscription, q.StudentAnswer = "2÷8=1/4", "2÷8=1/4"
+			q.AnswerEvidenceTranscriptions = []string{"2÷8=1/4", "2÷8=1/4"}
+			q.OCRSignals = []string{tc.signal}
+			q.ImageSourceContext = &k12.RecognitionImageSourceContextV1{
+				Version: k12.RecognitionImageScopeVersionV1, ScopeDigest: "scope", TargetIDs: []string{"local"},
+				SourceComparisonPolicy: k12.RecognitionImageSourceComparisonPolicyV3,
+				Materials:              []k12.RecognitionImageScopeDependencyV1{{Text: "八名同学每两人一组。", ForOrders: []int{1, 2}}},
+				Recoveries:             []k12.RecognitionImageSourceRecoveryV1{{Gap: k12.RecognitionImageSourceGapV1{Kind: "handwriting", Order: 1}}},
+			}
+			switch tc.name {
+			case "no writing evidence":
+				q.AnswerEvidenceTranscriptions = nil
+			case "conflicting print":
+				q.EvidenceTranscriptions[1] = "一共有几组？"
+			case "other target":
+				q.ImageSourceContext.Recoveries[0].Gap.Order = 3
+			case "mixed gap":
+				q.ImageSourceContext.Recoveries[0].Gap.Kind = "printed"
+			}
+			before, _ := json.Marshal(q)
+			if independentReferenceAnswerEligible(PhotoGradeRequest{InitialReadMode: k12.RecognitionLayoutManifestWithContentV1}, q) == tc.deny {
+				t.Fatalf("unexpected decision for %s", tc.name)
+			}
+			after, _ := json.Marshal(q)
+			if string(before) != string(after) {
+				t.Fatal("reference changed the observation")
 			}
 		})
 	}

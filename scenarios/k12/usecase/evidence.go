@@ -31,6 +31,8 @@ const (
 // SolveEvidence solve 输出的证据对象（评审 P0-4）——徽章强弱由**实际验证方式**决定，
 // 同源模型复核不得包装成"已程序验算"。
 type SolveEvidence struct {
+	// 明确通过过程审计、缺少独立数值凭据。只供待核对时展示参考解，不提升验算等级。
+	ProcessOnly bool `json:",omitempty"`
 	// 复用资格所需的物理执行关联；为空的旧证据仍保留原批改语义，不自动升级为资产。
 	SolverOutputDigest      string `json:",omitempty"`
 	VerificationInputDigest string `json:",omitempty"`

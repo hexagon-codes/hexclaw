@@ -446,6 +446,10 @@ func (d Deps) assessPhotoItem(
 	if err != nil {
 		return item, err
 	}
+	if incompletePhotoReference(gradeReq, item.Solve) {
+		item.markIncompleteQuantity()
+		return item, nil
+	}
 	if err := validateVisualQuantitySolveResult(ctx, d, photoQuantityTargetRequest(gradeReq, q), blankResult.Solved); err != nil {
 		return item, err
 	}

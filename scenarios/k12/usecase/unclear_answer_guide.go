@@ -15,6 +15,7 @@ import (
 	"github.com/hexagon-codes/hexclaw/internal/elementarymath"
 	"github.com/hexagon-codes/hexclaw/records"
 	"github.com/hexagon-codes/hexclaw/scenarios/k12"
+	k12storage "github.com/hexagon-codes/hexclaw/scenarios/k12/storage"
 )
 
 const unclearHandwritingReferenceWarning = "The handwriting could not be reliably read. The reference answer does not judge the student's work."
@@ -64,6 +65,9 @@ func independentReferenceAnswerEligible(req PhotoGradeRequest, q RecognizedQuest
 	}
 	printed.OCRSignals = nil
 	for _, signal := range q.OCRSignals {
+		if scopedWriting && sharedAnswerObservation(q, printed.RawTranscription, signal) {
+			continue
+		}
 		if scopedWriting && answerAreaRiskOnly(signal) && (len(q.ImageSourceContext.Recoveries) > 0 || strings.Contains(signal, "作答区") || strings.Contains(signal, "答题区")) {
 			continue
 		}
@@ -84,6 +88,43 @@ func independentReferenceAnswerEligible(req PhotoGradeRequest, q RecognizedQuest
 		printed.ImageSourceContext.Action = "solve"
 	}
 	return !NormalizeRecognizedQuestionForInitialReadMode(printed, req.InitialReadMode).ConfirmationRequired
+}
+
+var tentativeWrittenDigit = regexp.MustCompile(`^第([一二三四五六七八九十0-9]+)个括号内的?手写数字(?:上部|下部|局部)?被(?:覆盖)?标记遮挡[，,]暂读为[0-9]+[。.]?$`)
+var writtenFractionRisk = regexp.MustCompile(`^(?:末尾|最后一个)分数的?分[子母]附近有覆盖标记[，,](?:局部|部分)笔画受遮挡[。.]?$`)
+var writtenFractionEnd = regexp.MustCompile(`\(?[0-9]+\)?\s*/\s*\(?[0-9]+\)?$`)
+
+// 调用方已核对两份印刷读数且仅存在笔迹缺口。这里只判断遮挡部位的归属，
+// 暂读值不参与求解或批改；共享材料仍保留在求解输入中。
+func sharedAnswerObservation(q RecognizedQuestion, local, signal string) bool {
+	source := q.ImageSourceContext
+	if source == nil || source.Version != k12.RecognitionImageScopeVersionV1 || source.ScopeDigest == "" ||
+		len(source.TargetIDs) != 1 || len(q.SourceNumberPath) < 2 || len(source.Recoveries) != 1 ||
+		len(q.AnswerEvidenceTranscriptions) < 2 || len(source.Materials) == 0 {
+		return false
+	}
+	order := source.Recoveries[0].Gap.Order
+	for _, material := range source.Materials {
+		if !sharedReferenceMaterial(material) || !slices.Contains(material.ForOrders, order) || strings.TrimSpace(material.Text) == "" {
+			return false
+		}
+	}
+	signal = strings.TrimSpace(signal)
+	if match := tentativeWrittenDigit.FindStringSubmatch(signal); match != nil {
+		index, err := strconv.Atoi(k12storage.NormalizeTutorPrintedNumber(match[1]))
+		return err == nil && index > 0 && index <= strings.Count(local, "()")
+	}
+	// 当前小问本身也含分数时不能把分子分母遮挡归因给手写区。
+	if !writtenFractionRisk.MatchString(signal) || strings.ContainsAny(plainDiagramText(local), "/／") ||
+		strings.Contains(strings.ReplaceAll(local, "几分之几", ""), "分之") {
+		return false
+	}
+	for _, answer := range q.AnswerEvidenceTranscriptions {
+		if !writtenFractionEnd.MatchString(plainDiagramText(answer)) {
+			return false
+		}
+	}
+	return true
 }
 
 // 参考解比较的是当前小问。仅从比较副本移除与冻结材料一致的前缀。
@@ -612,7 +653,7 @@ func (o *GradingOrchestrator) referenceFromReviewedWorksheet(ctx context.Context
 			}
 			thirdLegible = observation.QuestionCompleteAndLegible || len(signals) > 0 && worksheetReadingAllowsReference(reading, signals, false)
 			if !hasMaterial && (!textOK || !thirdLegible) {
-				if main, verified := verifiedWorksheetMain(q.RawTranscription, pair, result.Items[0]); verified {
+				if main, verified := verifiedWorksheetMain(q.RawTranscription, pair, result.Items[0], observation.QuestionCompleteAndLegible); verified {
 					return printedReference{question: main}, true, nil
 				}
 			}
@@ -734,14 +775,18 @@ func worksheetTargetObservations(initial, reviewed string, target k12.Recognitio
 // 把局限在下方演算或填空的风险留给作答。附加问项不随主问进入参考解。
 var worksheetTailPosition = regexp.MustCompile(`(?i)下方|底缘|下边缘|bottom|below`)
 var worksheetTailContent = regexp.MustCompile(`(?i)讲解|解说|作答|笔迹|手写|演算|handwrit|worked example`)
+var worksheetExtraExplanation = regexp.MustCompile(`(?i)(?:附加|辅助|补充|后续)(?:讲解|说明)|additional explanation`)
 var worksheetFillIn = regexp.MustCompile(`(?i)填空|空格|fill[- ]in|\bblanks?\b`)
-var worksheetMainRisk = regexp.MustCompile(`(?i)首行|开头|题干|主问|条件|速度|距离|路程|用时|单位|分母|分子|冲突|不一致|first line|main question|condition|speed|distance|unit|conflict`)
+var worksheetMainRisk = regexp.MustCompile(`(?i)首行|首句|第[一1](?:行|句)|最上|开头|题干|主问|条件|速度|距离|路程|用时|单位|分母|分子|冲突|不一致|first (?:line|sentence)|main question|condition|speed|distance|unit|conflict`)
 
-func verifiedWorksheetMain(source string, pair []worksheetReading, adjudication worksheetReading) (string, bool) {
+func verifiedWorksheetMain(source string, pair []worksheetReading, adjudication worksheetReading, fullyLegible bool) (string, bool) {
 	main, travel, ok := elementarymath.TravelQuestionPrefix(source)
-	if !ok || len(pair) != 2 {
+	if !ok || len(pair) != 2 || (!fullyLegible && len(adjudication.Recognition.Signals) == 0) {
 		return "", false
 	}
+	// 初读与裁决都完整且没有风险时，复核对辅助讲解的范围存疑不否决主问。
+	// 三次读数仍须完全一致，任何一次指出主问条件有风险都拒绝。
+	clearPair := fullyLegible && len(pair[0].Recognition.Signals) == 0 && len(adjudication.Recognition.Signals) == 0
 	separate := false
 	for i, read := range []worksheetReading{pair[0], pair[1], adjudication} {
 		r := read.Recognition
@@ -770,7 +815,8 @@ func verifiedWorksheetMain(source string, pair []worksheetReading, adjudication 
 			// 已精确解析的封闭主问没有填空。指向填空的观察由后续问项承担；
 			// 只有笼统的字迹风险时仍须明确位置，不能把主问的风险移至页尾。
 			located := worksheetEndPosition.MatchString(signal) || worksheetTailPosition.MatchString(signal)
-			if worksheetMainRisk.MatchString(risk) || (!worksheetFillIn.MatchString(signal) && !(located && worksheetTailContent.MatchString(signal))) {
+			inTail := worksheetFillIn.MatchString(signal) || located && worksheetTailContent.MatchString(signal)
+			if worksheetMainRisk.MatchString(risk) || !(inTail || i == 1 && clearPair && worksheetExtraExplanation.MatchString(signal)) {
 				return "", false
 			}
 		}

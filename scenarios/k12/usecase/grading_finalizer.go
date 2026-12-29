@@ -926,25 +926,57 @@ func writeCanonicalGradingVisibleAnswers(out *strings.Builder, item PhotoGradeIt
 		out.WriteString(photoInline(studentAnswer, 600))
 		out.WriteString("\n\n")
 	}
-	if item.ParentGuide != nil && strings.TrimSpace(item.ParentGuide.Answer) != "" {
-		out.WriteString("**正确答案：** ")
-		out.WriteString(strings.TrimSpace(item.ParentGuide.Answer))
-		out.WriteString("\n\n")
-	} else if answer, _, ok := untrustedReferenceAnswer(item); ok {
-		out.WriteString("**正确答案：** ")
-		out.WriteString(answer)
-		out.WriteString("\n\n")
+	writeGradingReference(out, item)
+}
+
+// 正文与 PDF 从同一个已结算条目选择答案和证据标签，学生作答状态不决定核验等级。
+func writeGradingReference(out *strings.Builder, item PhotoGradeItem) {
+	var answer string
+	if item.ParentGuide != nil {
+		answer = strings.TrimSpace(item.ParentGuide.Answer)
+	} else {
+		answer, _, _ = untrustedReferenceAnswer(item)
 	}
+	if answer == "" {
+		return
+	}
+	label := "正确答案"
+	if item.Solve.Evidence.ProcessOnly || item.Grade.Evidence.ProcessOnly {
+		label = "参考解答（未独立核验）"
+		answer = withoutGenericVerificationNote(answer)
+	}
+	fmt.Fprintf(out, "**%s：** %s\n\n", label, answer)
+}
+
+func withoutGenericVerificationNote(text string) string {
+	return strings.TrimSpace(strings.TrimSuffix(text, "\n\n> ℹ️ 本题无法用代码自动核验（非纯计算题），请人工复核关键步骤与结论。"))
 }
 
 // 判分仍未核实时保留可信独立参考；参考答案不能反向证明学生过程正确。
 func untrustedReferenceAnswer(item PhotoGradeItem) (answer, solution string, ok bool) {
-	modelReviewed := item.Grade.Evidence.Verdict == VerdictAgree && item.Grade.Evidence.EvidenceType == EvidenceHeuristic
-	verifiedReference := item.Grade.Outcome.Verdict == VerdictUnverifiable && photoEvidenceTrusted(item.Grade.Evidence)
-	if item.Status != PhotoUntrusted || (!modelReviewed && !verifiedReference) {
+	if item.Status != PhotoUntrusted {
 		return "", "", false
 	}
 	solution = strings.TrimSpace(item.Grade.Solution)
+	if item.Grade.Evidence.ProcessOnly {
+		// 仅呈现本次完整解法，不将过程审计升级为独立验算或学生评分。
+		if item.Grade.Evidence.Verdict != VerdictUnverifiable || item.Grade.Evidence.EvidenceType != EvidenceNone ||
+			item.Grade.Outcome.Verdict != VerdictUnverifiable || item.Grade.OutOfScope || item.Grade.RecordCreated ||
+			item.Recognized.Subject != "数学" || strings.Contains(solution, "⚠") || strings.Contains(solution, "code_exec") {
+			return "", "", false
+		}
+		solution = withoutGenericVerificationNote(solution)
+		answer, explicit := explicitVerifiedAnswerScope(solution)
+		if !explicit || answer == "" || incompleteCalculation.MatchString(answer) || len(verifiedFullSolutionSteps(solution)) == 0 {
+			return "", "", false
+		}
+		return answer, solution, true
+	}
+	modelReviewed := item.Grade.Evidence.Verdict == VerdictAgree && item.Grade.Evidence.EvidenceType == EvidenceHeuristic
+	verifiedReference := item.Grade.Outcome.Verdict == VerdictUnverifiable && photoEvidenceTrusted(item.Grade.Evidence)
+	if !modelReviewed && !verifiedReference {
+		return "", "", false
+	}
 	answer, explicit := explicitVerifiedAnswerScope(solution)
 	return answer, solution, explicit && answer != ""
 }

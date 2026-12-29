@@ -21,12 +21,14 @@ import (
 )
 
 // 修改识题、评估或报告语义时升级此合同；模型、技能、档案及模板另按冻结内容隔离。
-const photoGradingCacheContract = "photo-grading-result-v25"
+const photoGradingCacheContract = "photo-grading-result-v27"
 
 // 空白卷完成投递不等于每道题已有解答。仅限制不同新消息间的结果复用，
 // 同一入站命令仍按原回执恢复，真实批改的未判定结论也不重算。
 func reusablePhotoItem(intent PhotoTaskIntent, item PhotoGradeItem) bool {
-	return item.Status != PhotoFailed && (intent != PhotoTaskBlankWorksheet || item.Status == PhotoBlankSolved)
+	return item.Status != PhotoFailed && item.Solve.ProblemIssue != k12.IncompleteQuantityIssue &&
+		!item.Grade.Evidence.ProcessOnly && !item.Solve.Evidence.ProcessOnly &&
+		(intent != PhotoTaskBlankWorksheet || item.Status == PhotoBlankSolved)
 }
 
 // 文件精确匹配保留方向等元数据；重拍、重新压缩或任何笔迹变化均不沿用旧评分。

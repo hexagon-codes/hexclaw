@@ -125,6 +125,8 @@ const (
 
 var ErrGradingAssessmentTerminalInvariant = errors.New("grading assessment terminal invariant violated")
 
+const IncompleteQuantityIssue = "incomplete_quantity"
+
 // GradingAssessmentItem is the exactly-once local receipt for one stable
 // problem. Invocation references are status-dependent: unanswered/unclear make
 // no model call, blank_solved has solve only, and a graded verdict has both.
@@ -190,9 +192,10 @@ func (v *GradingAssessmentItem) Validate() error {
 	}
 	switch v.Status {
 	case GradingAssessmentUntrusted:
-		// 题干的确定性矛盾只引用求解回执，不伪造学生批改或教学调用。
+		// 题干矛盾或明确未完成的计算只引用求解回执，不伪造学生批改或教学调用。
 		var result struct {
 			Solve struct {
+				Solution     string
 				ProblemIssue string `json:"problem_issue"`
 				Evidence     struct {
 					Verdict      string
@@ -201,8 +204,20 @@ func (v *GradingAssessmentItem) Validate() error {
 			}
 			ParentGuide json.RawMessage
 		}
-		if json.Unmarshal([]byte(v.ResultJSON), &result) == nil && result.Solve.ProblemIssue == "inconsistent_gcd_lcm" && result.Solve.Evidence.Verdict == "unverifiable" && result.Solve.Evidence.EvidenceType == "numeric_exec" && v.SolveInvocationID != "" && v.GradeInvocationID == "" && v.ParentGuideInvocationID == "" && (len(result.ParentGuide) == 0 || string(result.ParentGuide) == "null") {
-			break
+		if err := json.Unmarshal([]byte(v.ResultJSON), &result); err == nil {
+			evidence := result.Solve.Evidence
+			solveOnly := v.SolveInvocationID != "" && v.GradeInvocationID == "" && v.ParentGuideInvocationID == "" &&
+				(len(result.ParentGuide) == 0 || string(result.ParentGuide) == "null") && evidence.Verdict == "unverifiable"
+			if result.Solve.ProblemIssue == IncompleteQuantityIssue {
+				if !solveOnly || v.AnswerSource != nil || result.Solve.Solution != "" || v.ProjectionCreated || v.ProjectionRecordID != "" ||
+					(evidence.EvidenceType != "none" && evidence.EvidenceType != "heuristic") {
+					return fmt.Errorf("incomplete quantity requires an unverified solve without grading or projection")
+				}
+				break
+			}
+			if solveOnly && result.Solve.ProblemIssue == "inconsistent_gcd_lcm" && evidence.EvidenceType == "numeric_exec" {
+				break
+			}
 		}
 		fallthrough
 	case GradingAssessmentCorrect, GradingAssessmentProcessIssue, GradingAssessmentWrong:

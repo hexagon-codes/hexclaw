@@ -630,6 +630,8 @@ func evidenceFromMeta(m map[string]string) usecase.SolveEvidence {
 	default:
 		ev.EvidenceType = usecase.EvidenceNone
 	}
+	ev.ProcessOnly = verdict == usecase.VerdictUnverifiable && ev.EvidenceType == usecase.EvidenceNone &&
+		m["solve_process_only"] == "true"
 	return ev
 }
 

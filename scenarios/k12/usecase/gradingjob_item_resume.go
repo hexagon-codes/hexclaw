@@ -696,6 +696,9 @@ func (o *GradingOrchestrator) assessDurablePhotoItem(
 		return item, nil
 	}
 	item.Status, item.Warning = photoAssessmentStatus(graded)
+	if graded.Evidence.ProcessOnly {
+		item.assetPublication = nil
+	}
 	if finalAnswerOnly {
 		if item.Status != PhotoWrong {
 			return item, fmt.Errorf("%w: independent final answer has an inconsistent assessment status", ErrGradingAssessmentExactSet)
@@ -810,6 +813,9 @@ func (o *GradingOrchestrator) stageDurablePhotoReference(ctx context.Context, de
 	gradeReq.StudentAnswer = ""
 	solved, solveInvocationID, err := executeDurableSolveOperation(ctx, o, deps, job, q, gradeReq)
 	staged.item.assetPublication, staged.item.AnswerSource, staged.item.Solve = solved.assetPublication, solved.AnswerSource, solved
+	if solved.Evidence.ProcessOnly {
+		staged.item.assetPublication = nil
+	}
 	staged.solveInvocationID = solveInvocationID
 	if err != nil {
 		return staged, err
@@ -828,6 +834,10 @@ func (o *GradingOrchestrator) stageDurablePhotoReference(ctx context.Context, de
 	if solved.hasDeterministicProblemIssue() {
 		staged.item.Status = PhotoUntrusted
 		staged.item.Warning = "The question contains contradictory conditions; no answer or correctness judgment was produced."
+		return staged, nil
+	}
+	if solveInvocationID != "" && incompletePhotoReference(gradeReq, solved) {
+		staged.item.markIncompleteQuantity()
 		return staged, nil
 	}
 	guideRequest := deps.parentTeachingGuideRequest(ctx, gradeReq, solved, GradeOutcome{})

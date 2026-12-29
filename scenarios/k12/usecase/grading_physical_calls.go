@@ -1649,7 +1649,7 @@ func executeUncachedDurableSolveOperation(
 			}{q.InputDigest, gradeReq},
 			func(callCtx context.Context) (SolveHomeworkResult, error) {
 				result, err := deps.solveHomeworkProblem(callCtx, gradeReq)
-				if err == nil {
+				if err == nil && !incompletePhotoReference(gradeReq, result) {
 					err = validateVisualQuantitySolveResult(callCtx, deps, qualityRequest, result)
 				}
 				return result, err
@@ -1663,7 +1663,7 @@ func executeUncachedDurableSolveOperation(
 	defer cancelItem()
 	itemCtx = withGradingPhysicalCallExecutor(itemCtx, executor)
 	result, err := deps.SolveHomeworkProblem(itemCtx, gradeReq)
-	if err == nil {
+	if err == nil && !incompletePhotoReference(gradeReq, result) {
 		err = validateVisualQuantitySolveResult(itemCtx, deps, qualityRequest, result)
 	}
 	invocationID := executor.lastInvocation(

@@ -8,7 +8,7 @@ import (
 	"github.com/hexagon-codes/hexclaw/scenarios/k12"
 )
 
-const gradingPDFProjectionVersion = "grading-pdf-v13"
+const gradingPDFProjectionVersion = "grading-pdf-v15"
 const blankWorksheetPDFProjectionVersion = "blank-worksheet-pdf-v4"
 
 // 空白卷的打印副本保留题面字面横线，去除答案的重复标签；冻结原文及评估回执不改写。
@@ -116,13 +116,7 @@ func renderGradingPDF(entries []gradingFinalEntry, coverage k12.GradingFinalArti
 			studentAnswer = strings.TrimSpace(item.Recognized.AnswerRawTranscription)
 		}
 		fmt.Fprintf(&out, "**原始作答：** %s\n\n", studentAnswer)
-		answer := ""
-		if item.ParentGuide != nil {
-			answer = strings.TrimSpace(item.ParentGuide.Answer)
-		} else if reference, _, ok := untrustedReferenceAnswer(item); ok {
-			answer = reference
-		}
-		fmt.Fprintf(&out, "**正确答案：** %s\n\n", answer)
+		writeGradingReference(&out, item)
 		if item.Status == PhotoWrong || item.Status == PhotoCorrectWithProcessIssue {
 			if s := strings.TrimSpace(item.Grade.Outcome.WrongStep); s != "" {
 				fmt.Fprintf(&out, "**第一个错步**：%s\n\n", s)

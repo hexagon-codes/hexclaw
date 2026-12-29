@@ -12,6 +12,24 @@ import (
 
 type guideAuditPhysicalUnknown struct{}
 
+func TestProcessOnlyVerificationRequiresOneConsistentReview(t *testing.T) {
+	const valid = "VERDICT: UNVERIFIABLE\nPROCESS: VALID\nCOMPUTED: N/A"
+	if !processOnlyVerification(valid) {
+		t.Fatal("complete process-only review was discarded")
+	}
+	for _, response := range []string{
+		"", "VERDICT: UNVERIFIABLE\nCOMPUTED: N/A",
+		valid + "\nPROCESS: INVALID", valid + "\nVERDICT: DISAGREE",
+		strings.Replace(valid, "N/A", "3", 1),
+		strings.Replace(valid, "VALID", "INVALID", 1),
+		strings.Replace(valid, "UNVERIFIABLE", "DISAGREE", 1),
+	} {
+		if processOnlyVerification(response) {
+			t.Errorf("unexpected process-only evidence for %q", response)
+		}
+	}
+}
+
 func (guideAuditPhysicalUnknown) Error() string                { return "controlled physical outcome unknown" }
 func (guideAuditPhysicalUnknown) Unwrap() error                { return context.DeadlineExceeded }
 func (guideAuditPhysicalUnknown) SubAgentRetryable() bool      { return false }
@@ -50,7 +68,7 @@ func TestExplicitSevenFieldGuideAuditDoesNotAcquireReportContract(t *testing.T) 
 		jointGuideExecution(ctx, spec.Task)
 		return SubAgentResult{Output: jointGuideJudgment(t, "AGREE", "VALID", jointGuideAudit(solution, "IN_SCOPE"))}, nil
 	}
-	_, _, _, _, _, err := NewSolveSkill(execute, nil).verifySolutionWithGuides(WithCallerOwnedExecution(t.Context()), input.Problem, solution, input.Candidate, "", input.ParentGuides)
+	_, _, _, _, _, _, err := NewSolveSkill(execute, nil).verifySolutionWithGuides(WithCallerOwnedExecution(t.Context()), input.Problem, solution, input.Candidate, "", input.ParentGuides)
 	if err != nil || calls != 1 {
 		t.Fatalf("valid explicit seven-field audit must not add a call: calls=%d err=%v", calls, err)
 	}
@@ -107,7 +125,7 @@ func TestSolveGuideAuditFormatRecoveryKeepsKnownAndUnknownBoundaries(t *testing.
 				return SubAgentResult{Output: jointGuideJudgment(t, "AGREE", "VALID", audit)}, nil
 			}
 			solver := NewSolveSkill(execute, nil)
-			_, _, _, _, audits, err := solver.verifySolutionWithGuides(WithCallerOwnedExecution(t.Context()), "每盒有6张卡片，7盒一共有多少张？", solution, "42张", "", []guideAuditCandidate{candidate})
+			_, _, _, _, audits, _, err := solver.verifySolutionWithGuides(WithCallerOwnedExecution(t.Context()), "每盒有6张卡片，7盒一共有多少张？", solution, "42张", "", []guideAuditCandidate{candidate})
 			if len(tasks) != tc.wantCalls || (err != nil) != tc.wantFailure {
 				t.Fatalf("calls=%d want=%d err=%v", len(tasks), tc.wantCalls, err)
 			}

@@ -16,6 +16,34 @@ type deterministicProblemIssueSolver struct {
 	delegate *itemResumeSolver
 }
 
+func TestProcessOnlyReferenceNeverChangesStudentVerdict(t *testing.T) {
+	const solution = "先求每组的数量，24÷3=8。\n\n答案：8个。"
+	for _, tc := range []struct {
+		name     string
+		change   func(*PhotoGradeItem)
+		eligible bool
+	}{
+		{"complete", nil, true},
+		{"legacy", func(i *PhotoGradeItem) { i.Grade.Evidence.ProcessOnly = false }, false},
+		{"conflict", func(i *PhotoGradeItem) { i.Grade.Evidence.Verdict = VerdictDisagree }, false},
+		{"not solved", func(i *PhotoGradeItem) { i.Grade.Solution = "按份数相除。\n答案：具体数值尚未完成。" }, false},
+		{"answer only", func(i *PhotoGradeItem) { i.Grade.Solution = "答案：8个" }, false},
+		{"missing conclusion", func(i *PhotoGradeItem) { i.Grade.Solution = "还要继续计算。" }, false},
+	} {
+		item := PhotoGradeItem{Recognized: RecognizedQuestion{Subject: "数学"}, Grade: GradeResult{
+			Solution: solution, Evidence: SolveEvidence{Verdict: VerdictUnverifiable, EvidenceType: EvidenceNone, ProcessOnly: true},
+			Outcome: GradeOutcome{Verdict: VerdictUnverifiable},
+		}}
+		if tc.change != nil {
+			tc.change(&item)
+		}
+		item.Status, _ = photoAssessmentStatus(item.Grade)
+		if _, _, ok := untrustedReferenceAnswer(item); ok != tc.eligible || item.Status != PhotoUntrusted || photoEvidenceTrusted(item.Grade.Evidence) {
+			t.Errorf("%s eligibility=%t status=%s", tc.name, ok, item.Status)
+		}
+	}
+}
+
 func (s deterministicProblemIssueSolver) Solve(ctx context.Context, problem, grade, constraint string) (SolveResult, error) {
 	result, err := s.delegate.Solve(ctx, problem, grade, constraint)
 	if problem == "contradictory ticket" {
@@ -23,7 +51,42 @@ func (s deterministicProblemIssueSolver) Solve(ctx context.Context, problem, gra
 		result.ProblemIssue = "inconsistent_gcd_lcm"
 		result.Evidence = SolveEvidence{Verdict: VerdictUnverifiable, EvidenceType: EvidenceNumericExec}
 	}
+	if problem == "每袋7个，9袋有多少个？" {
+		result.Solution = "## 答案\n\n列式：7×9。具体数值及代回核验尚未完成。"
+		result.Evidence = SolveEvidence{Verdict: VerdictUnverifiable, EvidenceType: EvidenceNone}
+	}
 	return result, err
+}
+
+func TestGradingJobIncompleteCalculationPreservesOtherAnswers(t *testing.T) {
+	const problem = "每袋7个，9袋有多少个？"
+	solver := &itemResumeSolver{calls: map[string]int{}}
+	grader := &itemResumeGrader{calls: map[string]int{}}
+	o := newItemResumeOrchestrator(t, t.TempDir(), []RecognizedQuestion{
+		{Question: problem, Subject: "数学", AnswerState: AnswerStateBlank},
+		{Question: "1+1=", Subject: "数学", AnswerState: AnswerStateBlank},
+	}, solver, grader)
+	o.deps.Solver = deterministicProblemIssueSolver{delegate: solver}
+	id := runItemResumeJobToAssessing(t, o, "blank-incomplete-quantity")
+	view, err := o.ConfirmAndRun(t.Context(), id, nil)
+	if err != nil || view.Record.Status != k12.GradingStageCompleted {
+		t.Fatalf("stage=%s err=%v", view.Record.Status, err)
+	}
+	got, ok := o.PhotoResult(id)
+	if !ok || len(got.Items) != 2 || got.Items[0].Status != PhotoUntrusted ||
+		got.Items[0].ParentGuide != nil || got.Items[0].Solve.Solution != "" || got.Items[1].Status != PhotoBlankSolved ||
+		reusablePhotoItem(PhotoTaskBlankWorksheet, got.Items[0]) || reusablePhotoItem(PhotoTaskCompletedHomework, got.Items[0]) {
+		t.Fatalf("incorrect partial result: %+v", got.Items)
+	}
+	rows, err := o.deps.Records.ListGradingItemInvocations(t.Context(), "mingming", id)
+	if err != nil || len(rows) != 3 || solver.callCount(problem) != 1 || grader.callCount(problem) != 0 {
+		t.Fatalf("unexpected calls: %+v %v", rows, err)
+	}
+	for _, row := range rows {
+		if row.ProblemID == got.Items[0].Recognized.ProblemID && (row.Operation != k12.GradingItemOperationSolve || !strings.Contains(row.ResultJSON, "7×9")) {
+			t.Fatalf("incomplete result must preserve only the original solve receipt: %+v", row)
+		}
+	}
 }
 
 func TestGradingJobBlankWorksheetCommitsContradictionWithoutBlockingOtherItems(t *testing.T) {

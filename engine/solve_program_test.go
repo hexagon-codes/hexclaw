@@ -110,7 +110,7 @@ func TestImageReportRejectionSurvivesMissingNumericReceipt(t *testing.T) {
 		output := strings.Replace(jointGuideJudgment(t, verdict, process, audit), "42张", "7.125", 1)
 		return SubAgentResult{Output: output}, nil
 	}, nil)
-	v, _, grounded, _, audits, err := solve.verifySolutionWithGuides(ctx, "5\n5", solution, "7.125", "", []guideAuditCandidate{candidate})
+	v, _, grounded, _, audits, _, err := solve.verifySolutionWithGuides(ctx, "5\n5", solution, "7.125", "", []guideAuditCandidate{candidate})
 	if err != nil || calls != 1 || grounded || v != verdictDisagree || parentGuideAuditVerdictForFields(audits, candidate.SourceDigest, candidate.RequiredFields) != "INVALID" {
 		t.Fatalf("a completed rejection changed: calls=%d verdict=%v grounded=%v err=%v", calls, v, grounded, err)
 	}

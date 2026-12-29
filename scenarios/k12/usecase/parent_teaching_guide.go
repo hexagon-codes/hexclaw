@@ -123,7 +123,7 @@ func (d Deps) SolveBlankWorksheetProblem(
 ) (BlankWorksheetProblemResult, error) {
 	solved, err := d.SolveHomeworkProblem(ctx, req)
 	result := BlankWorksheetProblemResult{Solved: solved}
-	if err != nil || solved.OutOfScope || solved.hasDeterministicProblemIssue() {
+	if err != nil || solved.OutOfScope || solved.hasDeterministicProblemIssue() || incompletePhotoReference(req, solved) {
 		return result, err
 	}
 	if guide, ok := degradedReportParentGuide(solved); ok {

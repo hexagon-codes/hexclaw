@@ -94,6 +94,11 @@ func TestAdjudicationViewOnlySkipsFrozenRegionEcho(t *testing.T) {
 	const focus = `{"target_id":"t1","x":20,"y":34,"width":80,"height":50}`
 	const frame = `{"target_id":"t1","x":0,"y":0,"width":150,"height":100}`
 	const observation = `{"verification":{"question_complete_and_legible":true,"target_ownership_confirmed":true,"active_answer_complete":false},"final_answer":null,"items":[{"target_id":"t1","kind":"question","recognition":{"question":"列式计算","subject":"数学","answer_state":"present","student_answer":"3","recognition_confidence":0.9,"ocr_signals":["遮挡"],"answer_bbox":{"x":30,"y":60,"width":15,"height":10}}}]}`
+	const crop = `{"authorized_crop_indices":[0]}`
+	gotCrop, err := RecognitionLayoutAdjudicationSourceResponseV1(crop+observation, RecognitionLayoutPlanV2{}, target)
+	if err != nil || gotCrop != observation {
+		t.Fatal("single-view crop descriptor blocked a unique observation")
+	}
 	raw := focus + "\n" + frame + observation
 	got, err := RecognitionLayoutAdjudicationSourceResponseV1(raw, RecognitionLayoutPlanV2{}, target)
 	if err != nil || got != observation {
@@ -108,6 +113,8 @@ func TestAdjudicationViewOnlySkipsFrozenRegionEcho(t *testing.T) {
 		strings.Replace(raw, `"x":0`, `"x":null`, 1), strings.Replace(raw, `"x":20`, `"x":1,"x":20`, 1),
 		strings.Replace(raw, `"height":50`, `"extra":true,"height":50`, 1),
 		raw + observation, observation + observation, frame + focus + observation, focus + observation,
+		crop + observation + observation, crop + raw, `{"authorized_crop_indices":[0,1]}` + observation,
+		`{"authorized_crop_indices":[1]}` + observation, `{"authorized_crop_indices":[0],"answer":"5"}` + observation,
 	} {
 		projected, err := RecognitionLayoutAdjudicationSourceResponseV1(bad, RecognitionLayoutPlanV2{}, target)
 		if err == nil {

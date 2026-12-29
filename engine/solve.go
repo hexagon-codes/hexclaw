@@ -405,7 +405,7 @@ func (o *SolveSkill) Execute(ctx context.Context, args map[string]any) (*skill.R
 	var solverErrs []error
 	for _, sp := range o.solverSpecs(problem, subject, grade, constraint, methodDiversity, samples) {
 		if o.programFunc != nil && solveProgramEnabled(ctx) {
-			sp.Task = strings.Replace(sp.Task, "涉及计算时可调用 code_exec 写代码精确计算（别口算硬凑）", "涉及数值计算时先建立可检查的数量关系并调用 code_exec 实际计算、代回，再基于执行结果解释，不能口算或把程序文字当已执行结果", 1)
+			sp.Task = strings.Replace(sp.Task, "涉及计算时可调用 code_exec 写代码精确计算（别口算硬凑）", "涉及数值计算时先建立可检查的数量关系。若本次提供 code_exec，必须调用它实际计算、代回，再基于执行结果解释。若本次未提供该工具，按题目要求逐步列式、展开精确计算并代回，给出最终数值和单位，不得声称已运行程序。正文不写工具名称或运行状态", 1)
 		}
 		if partCountSlot {
 			// 单一空位只限制最终答案，求解与校验仍须保留可审计的方法。
@@ -455,7 +455,7 @@ func (o *SolveSkill) Execute(ctx context.Context, args map[string]any) (*skill.R
 
 	// 2) Verifier 阶段：code_exec 独立重算（fresh-context、只许 code_exec）。
 	verificationScope := teachingVerificationScope(outputVersion, subject, grade, constraint)
-	verdict, computed, numericGrounded, verificationReceipt, guideAudits, verifyErr := o.verifySolutionWithGuides(withSolverExecutionProof(childCtx, primary.sols[0]), problem, primary.sols[0].output, primary.answer, verificationScope, guideCandidates(sols))
+	verdict, computed, numericGrounded, verificationReceipt, guideAudits, processOnly, verifyErr := o.verifySolutionWithGuides(withSolverExecutionProof(childCtx, primary.sols[0]), problem, primary.sols[0].output, primary.answer, verificationScope, guideCandidates(sols))
 	if verifyErr != nil {
 		o.registry.Finish(solveRunID, subAgentStatusError, "", verifyErr.Error(), "")
 		return nil, fmt.Errorf("solve: verifier execution failed: %w", verifyErr)
@@ -477,7 +477,7 @@ func (o *SolveSkill) Execute(ctx context.Context, args map[string]any) (*skill.R
 			primary = answerGroup{answer: resolved.answer, sols: []solverSolution{resolved}}
 			groups = []answerGroup{primary}
 			// 重解后仍按原约束复验完整过程；答案正确但方法再次超纲不能放行。
-			verdict, computed, numericGrounded, verificationReceipt, guideAudits, verifyErr = o.verifySolutionWithGuides(withSolverExecutionProof(childCtx, resolved), problem, resolved.output, primary.answer, verificationScope, guideCandidates([]solverSolution{resolved}))
+			verdict, computed, numericGrounded, verificationReceipt, guideAudits, processOnly, verifyErr = o.verifySolutionWithGuides(withSolverExecutionProof(childCtx, resolved), problem, resolved.output, primary.answer, verificationScope, guideCandidates([]solverSolution{resolved}))
 			if verifyErr != nil {
 				o.registry.Finish(solveRunID, subAgentStatusError, "", verifyErr.Error(), "")
 				return nil, fmt.Errorf("solve: verifier execution failed: %w", verifyErr)
@@ -534,6 +534,9 @@ func (o *SolveSkill) Execute(ctx context.Context, args map[string]any) (*skill.R
 		"solve_evidence": evidenceKind(numericGrounded),
 	}
 	selected := selectedSolverSolution(groups, verdict, computed, numericGrounded, problem)
+	if processOnly && !solutionGroupsConflict(groups) && hasCleanFinalAnswer(selected.output, selected.answer) {
+		metadata["solve_process_only"] = "true"
+	}
 	if outputVersion == solveWithTeachingReportV2 && !numericGrounded && verdict == verdictAgree {
 		if alternative, ok := auditedReportAlternative(selected, sols, guideAudits); ok {
 			selected, content = alternative, alternative.output
@@ -888,26 +891,26 @@ func (o *SolveSkill) verifySolution(ctx context.Context, problem, solution, cand
 }
 
 func (o *SolveSkill) verifySolutionWithReceipt(ctx context.Context, problem, solution, candidate, constraint string) (v verifyVerdict, computed string, numericGrounded bool, receipt *CodeExecutionReceipt) {
-	v, computed, numericGrounded, receipt, _, _ = o.verifySolutionWithGuides(ctx, problem, solution, candidate, constraint, nil)
+	v, computed, numericGrounded, receipt, _, _, _ = o.verifySolutionWithGuides(ctx, problem, solution, candidate, constraint, nil)
 	return
 }
 
-func (o *SolveSkill) verifySolutionWithGuides(ctx context.Context, problem, solution, candidate, constraint string, guides []guideAuditCandidate) (v verifyVerdict, computed string, numericGrounded bool, receipt *CodeExecutionReceipt, audits []parentGuideAudit, err error) {
+func (o *SolveSkill) verifySolutionWithGuides(ctx context.Context, problem, solution, candidate, constraint string, guides []guideAuditCandidate) (v verifyVerdict, computed string, numericGrounded bool, receipt *CodeExecutionReceipt, audits []parentGuideAudit, processOnly bool, err error) {
 	if err := ctx.Err(); err != nil {
-		return verdictUnverifiable, "", false, nil, nil, err
+		return verdictUnverifiable, "", false, nil, nil, false, err
 	}
 	if _, _, scoped := elementarymath.ParseFractionSlotProblem(problem); scoped {
 		if _, complete := elementarymath.ParseFractionSlotAnswer(candidate); !complete {
-			return verdictUnverifiable, "", false, nil, nil, errFractionSlotAnswerTarget
+			return verdictUnverifiable, "", false, nil, nil, false, errFractionSlotAnswerTarget
 		}
 	}
 	if _, _, _, scoped := elementarymath.ParsePartCountSlotProblemSources(problem); scoped {
 		if _, complete := completePartCountSlotAnswer(candidate); !complete {
-			return verdictUnverifiable, "", false, nil, nil, errPartCountSlotAnswerTarget
+			return verdictUnverifiable, "", false, nil, nil, false, errPartCountSlotAnswerTarget
 		}
 	}
 	if o.executeFunc == nil {
-		return verdictUnverifiable, "", false, nil, nil, nil
+		return verdictUnverifiable, "", false, nil, nil, false, nil
 	}
 	spec := withParentGuideVerification(verifierSpecWithSolution(problem, solution, candidate, constraint), guides)
 	problem = elementarymath.PhotoVerificationFor(ctx, problem)
@@ -947,15 +950,15 @@ func (o *SolveSkill) verifySolutionWithGuides(ctx context.Context, problem, solu
 	})
 	// 已处理响应后的执行失败与未知停止都保留原错误，不能退化为缺少指南审计。
 	if err != nil {
-		return verdictUnverifiable, "", false, nil, nil, err
+		return verdictUnverifiable, "", false, nil, nil, false, err
 	}
 	// 既有格式修复只有一次；再次缺字段是已收到响应的确定失败，不能借可识别verdict伪装完整审计。
 	if !declaredParentGuideAuditsProvided(result.Output, guides) {
-		return verdictUnverifiable, "", false, nil, nil, errors.Join(egress.ErrProviderResponseProcessed,
+		return verdictUnverifiable, "", false, nil, nil, false, errors.Join(egress.ErrProviderResponseProcessed,
 			fmt.Errorf("verifier response is missing the declared parent guide audit fields"))
 	}
 	if strings.TrimSpace(result.Output) == "" {
-		return verdictUnverifiable, "", false, nil, nil, nil
+		return verdictUnverifiable, "", false, nil, nil, false, nil
 	}
 	verdict, computed := parseVerdict(result.Output)
 	actualComputed, executed := result.ExecutionReceipt.computedOutput(usedSpec.Task)
@@ -1012,7 +1015,17 @@ func (o *SolveSkill) verifySolutionWithGuides(ctx context.Context, problem, solu
 			}
 		}
 	}
-	return verdict, computed, numericGrounded, result.ExecutionReceipt, audits, nil
+	return verdict, computed, numericGrounded, result.ExecutionReceipt, audits, verdict == verdictUnverifiable &&
+		result.ExecutionReceipt == nil && processOnlyVerification(result.Output), nil
+}
+
+// 严格区分过程审计与独立运算。缺省、重复或矛盾字段不能作为可展示参考解的依据。
+func processOnlyVerification(output string) bool {
+	unique := func(pattern *regexp.Regexp, want string) bool {
+		lines := pattern.FindAllStringSubmatch(output, 2)
+		return len(lines) == 1 && strings.EqualFold(strings.TrimSpace(lines[0][1]), want)
+	}
+	return unique(verdictLineRe, "UNVERIFIABLE") && unique(processLineRe, "VALID") && unique(computedMarker, "N/A")
 }
 
 // strictFormatReminder 在校验重试时附加，逼模型只吐固定格式。
@@ -1743,15 +1756,9 @@ func formatSolve(groups []answerGroup, verdict verifyVerdict, computed string, t
 				return fmt.Sprintf("%s\n\n> ⚠️ 几种解法结论不一致（%s），且独立代码核验得「%s」与各解法都不符——本题存疑，请务必人工复核。\n",
 					primary.sols[0].output, joinAnswers(groups), computed)
 			}
-		} else {
-			for i := range groups {
-				for j := i + 1; j < len(groups); j++ {
-					if answersDefinitelyDiffer(groups[i].answer, groups[j].answer) {
-						return fmt.Sprintf("%s\n\n> ⚠️ 几种解法得到不一致的结论（%s），且无法用代码客观裁决，请人工复核后再下结论。\n",
-							primary.sols[0].output, joinAnswers(groups))
-					}
-				}
-			}
+		} else if solutionGroupsConflict(groups) {
+			return fmt.Sprintf("%s\n\n> ⚠️ 几种解法得到不一致的结论（%s），且无法用代码客观裁决，请人工复核后再下结论。\n",
+				primary.sols[0].output, joinAnswers(groups))
 		}
 	}
 
@@ -1782,6 +1789,17 @@ func formatSolve(groups []answerGroup, verdict verifyVerdict, computed string, t
 		b.WriteString("\n\n> ℹ️ 本题无法用代码自动核验（非纯计算题），请人工复核关键步骤与结论。\n")
 	}
 	return b.String()
+}
+
+func solutionGroupsConflict(groups []answerGroup) bool {
+	for i := range groups {
+		for _, other := range groups[i+1:] {
+			if answersDefinitelyDiffer(groups[i].answer, other.answer) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // findGroup 找出答案与 ans 语义等值的那组（裁决用 computed 命中正确解法组）。语义等值而非精确字符串，

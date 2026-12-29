@@ -88,7 +88,7 @@ func RecognitionLayoutAdjudicationViewTargetV1(plan RecognitionLayoutPlanV2, tar
 	return target, nil
 }
 
-// 单题裁决有时会先回显局部目标框和整张裁片。仅剔除与冻结视图完全一致的两项，
+// 单题裁决只有一张裁片。仅剔除该图的零号索引，或与冻结视图一致的一对定位框，
 // 后面必须恰有一个独立 JSON 值，仍由原解析器完整校验。不能在多份观察中挑选。
 func withoutAdjudicationRegionEcho(raw string, view RecognitionLayoutTargetV2) string {
 	if view.OriginalRegion == nil || view.AdjudicationRegion == nil || !strings.Contains(raw, `"target_id"`) {
@@ -98,10 +98,17 @@ func withoutAdjudicationRegionEcho(raw string, view RecognitionLayoutTargetV2) s
 	focus.X, focus.Y = focus.X-frame.X, focus.Y-frame.Y
 	frame.X, frame.Y = 0, 0
 	decoder := json.NewDecoder(strings.NewReader(raw))
-	for _, expected := range []SourcePixelRegion{focus, frame} {
+	for index, expected := range []SourcePixelRegion{focus, frame} {
 		var object json.RawMessage
 		if decoder.Decode(&object) != nil || !strings.HasPrefix(strings.TrimSpace(raw[decoder.InputOffset():]), "{") {
 			return raw
+		}
+		if index == 0 && bytes.Contains(object, []byte(`"authorized_crop_indices"`)) {
+			var compact bytes.Buffer
+			if json.Compact(&compact, object) != nil || compact.String() != `{"authorized_crop_indices":[0]}` {
+				return raw
+			}
+			break
 		}
 		fields, err := recognitionFinalAnswerObjectV1(object, []string{"target_id", "x", "y", "width", "height"})
 		if err != nil || string(fields["target_id"]) != `"t1"` {
